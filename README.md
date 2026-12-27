@@ -133,8 +133,9 @@ Press `y`, then paste a link or type a song name. You can also paste a link anyw
 
 - `enter` downloads, `a` streams without downloading.
 - A playlist link downloads into its own folder and becomes a playlist.
-- Downloads carry on if you close the screen. Songs already fetched are skipped (recorded in
-  `archive.txt` in the music folder).
+- Downloads carry on if you close the screen.
+- Songs you already have are skipped, so give a playlist again to fetch only what is new in it. wax
+  knows them by `archive.txt` in the music folder and by the address saved inside each file.
 - If a download fails, yt-dlp's full account of the last one is in `download-error.log` in the cache
   folder.
 

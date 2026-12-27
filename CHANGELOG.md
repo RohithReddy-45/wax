@@ -8,6 +8,8 @@
   waveform.
 - `e` queues everything in the list, or everything a filter left. `x` no longer removes songs.
 - A playlist that names missing files skips them and says how many.
+- Songs already in your library are not downloaded again, even if the record of downloads is lost.
+- A compact window has a plain background instead of a picture that sat in a frame.
 - Fixed a flicker where words appeared before their pictures had moved.
 
 ## 0.1.0 (2026-12-27)
