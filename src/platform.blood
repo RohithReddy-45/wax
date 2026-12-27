@@ -9,6 +9,16 @@ pub fn portable(path: str) -> str {
     if on_windows() { path.replace("\\", "/") } else { path.clone() }
 }
 
+/// Removes what a player that has been stopped leaves in the run folder.
+pub fn tidy_run(d: Dirs) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(d.run)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.name == "mpv.sock" || e.name.ends_with(".pcm") || e.name.ends_with(".pcm.tmp") {
+            let _ = delete_file("${d.run}/${e.name}")
+        }
+    }
+}
+
 /// The full path of `name` on the search path, or "".
 pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
     // Windows spells it `Path`.
@@ -27,13 +37,16 @@ pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
     ""
 }
 
-/// Runs a program to its end with our own output and returns its exit status.
-pub fn run_through(argv: Vec<str>) -> u64 needs { std.sys.Process } {
+/// Runs a program to its end with its output added to `log` and returns its exit status.
+///
+/// The output must not be handed on as ours: a job has no console, and on Windows a program
+/// that inherits from one is given a new console window of its own.
+pub fn run_into(log: str, argv: Vec<str>) -> u64 needs { std.sys.Process } {
     if argv.len() == 0 { return 127 }
     let cmd = std.sys.command(argv[0])
     for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
+    cmd.stdout = std.sys.Stream.File { path: log.clone(), append: true }
+    cmd.stderr = std.sys.Stream.File { path: log.clone(), append: true }
     exit_code(cmd)
 }
 

@@ -267,7 +267,7 @@ test "a download's log turns into progress and a result" {
     let bad = Download { log: "y" }
     assert bad.read_log("ERROR: [youtube] zz: Video unavailable\n\nWAXEXIT 1\n")
     assert bad.done
-    assert bad.error == "[youtube] zz: Video unavailable"
+    assert bad.error == "Video unavailable"
 }
 
 test "search results keep bars inside titles" {
@@ -606,5 +606,86 @@ test "a job's list of files survives spaces, bars and quotes" {
         assert back[0][0] == "a b" && back[0][1] == "c|d"
         assert back[1][0] == "\"e\"" && back[1][1] == ""
         let _ = delete_file(path)
+    }
+}
+
+/// Characters that the old Windows console's fonts have no shape for.
+priv fn needs_new_font(code: u64) -> bool {
+    (code >= 0x2581 && code <= 0x2583) || (code >= 0x2585 && code <= 0x2587) || (code >= 0x2589 && code <= 0x258B)
+        || (code >= 0x258D && code <= 0x258F) || (code >= 0x2594 && code <= 0x259F) || code == 0x25C9 || code == 0x21C4
+        || code == 0x21BB || code == 0x25B6 || code == 0x25C0 || code == 0x25B8 || code == 0x2713 || code == 0x2717
+}
+
+test "an old console is shown nothing its fonts lack" {
+    let a = busy_app()
+    let peaks: Vec<u64> = []
+    for i in 0..200u64 { peaks.push((i * 37) % 1001) }
+    a.sound = Sound { peaks }
+    for i in 0..a.bars.len() { a.bars[i] = (i.to_f64() + 1.0) / a.bars.len().to_f64() }
+    for cols in [44u64, 80, 120] {
+        for rows in [14u64, 24, 36] {
+            for view in 0..VIEWS {
+                for art in 0..3u64 {
+                    a.cfg.art = art
+                    a.view = view
+                    a.stale = true
+                    a.typing = if view == 1 { TYPE_FILTER } else { TYPE_NONE }
+                    let u = screen(cols, rows)
+                    paint(mut u.grid, mut a, cols, rows)
+                    soften(mut u.grid)
+                    for row in 0..rows {
+                        for col in 0..cols {
+                            for c in terminal.cell_text(u.grid, col, row).chars() { assert !needs_new_font(c.to_u64()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert older(0x25C9) == 0x25CF && older(65) == 65
+}
+
+test "help that does not fit can be read to the end" {
+    let a = busy_app()
+    a.help = true
+    let top = frame(mut a, 60, 20)
+    assert a.help_cut && top.contains("j k scroll") && !top.contains("stop and close")
+    a.help_at = 1000
+    assert frame(mut a, 60, 20).contains("stop and close")
+    let _ = frame(mut a, 120, 40)
+    assert !a.help_cut && a.help_at == 0
+}
+
+test "the filter ignores accents and clearing it keeps your place" {
+    assert folded("Søren Ålvik · Ünïcode Édition") == "soren alvik · unicode edition"
+    let a = busy_app()
+    a.view = V_LIBRARY
+    a.stale = true
+    a.refresh()
+    a.filter = "number 3"
+    a.stale = true
+    a.refresh()
+    assert a.rows.len() > 1
+    a.move_to(1)
+    let path = a.rows[1].path.clone()
+    a.clear_filter()
+    assert a.filter == "" && a.rows[a.cursors[V_LIBRARY].at].path == path
+}
+
+test "a download's error says what matters first" {
+    assert reason("[youtube] abc: Sign in to confirm you're not a bot. Use --cookies").contains("cookies-from-browser")
+    assert reason("[youtube] abc: Video unavailable") == "Video unavailable"
+    assert reason("[generic] x: HTTP Error 404: Not Found") == "HTTP Error 404: Not Found"
+    assert reason("something else") == "something else"
+}
+
+test "a job's tools write to its log" {
+    provide { std.sys.Host } {
+        let log = "/tmp/wax-tests-job.log"
+        let _ = write_file(log, "before\n")
+        assert run_into(log, ["sh", "-c", "echo out; echo err >&2"]) == 0
+        let text = read_or_empty(log)
+        assert text.starts_with("before\n") && text.contains("out") && text.contains("err")
+        let _ = delete_file(log)
     }
 }

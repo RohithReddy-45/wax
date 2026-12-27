@@ -52,7 +52,8 @@ pub fn launch(log: str, argv: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Proce
 
 pub fn launch_job(log: str, kind: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
     let me: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return 0 }
-    let all: Vec<str> = [me.clone(), "__job", kind.clone()]
+    // The job is told where its output goes, to send what it runs to the same place.
+    let all: Vec<str> = [me.clone(), "__job", kind.clone(), log.clone()]
     for a in args { all.push(a.clone()) }
     launch(log, all)
 }
@@ -94,7 +95,7 @@ pub fn read_list(path: str, each: u64) -> Vec<Vec<str>> needs { std.sys.Fs } {
     groups
 }
 
-priv fn move_over(source: str, target: str) -> bool needs { std.sys.Fs } {
+pub fn move_over(source: str, target: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.rename(source, target)?
         true
@@ -192,14 +193,14 @@ priv fn probe_one(g: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
 }
 
 /// Samples of one song: `[file, pcm, folder]`. Only one song's are kept.
-priv fn decode_job(args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+priv fn decode_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
     if args.len() < 3 { return 2 }
     let entries = try { std.sys.Fs.list(args[2])? } catch { std.sys.IoError { .. } => [] }
     for e in entries {
         if e.name.ends_with(".pcm") || e.name.ends_with(".pcm.tmp") { let _ = delete_file("${args[2]}/${e.name}") }
     }
     let tmp = "${args[1]}.tmp"
-    let code = run_through(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", args[0].clone(), "-vn", "-ac", "1", "-ar", "22050", "-f", "s16le", tmp.clone()])
+    let code = run_into(log, ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", args[0].clone(), "-vn", "-ac", "1", "-ar", "22050", "-f", "s16le", tmp.clone()])
     if code == 0 && move_over(tmp, args[1]) { 0 } else { 1 }
 }
 
@@ -216,9 +217,9 @@ priv fn lyrics_job(args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } 
     run_code(["curl", "-sf", "--max-time", "10", "-A", agent, "-G", "https://lrclib.net/api/search", "--data-urlencode", title, "-o", args[0].clone()])
 }
 
-priv fn search_job(args: Vec<str>) -> u64 needs { std.sys.Process } {
+priv fn search_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Process } {
     if args.len() < 1 { return 2 }
-    run_through([
+    run_into(log, [
         "yt-dlp", "--flat-playlist", "--no-warnings", "--encoding", "utf-8", "--print",
         "WAXS|%(id)s|%(duration|0)s|%(uploader,channel|)s|%(title)s", "--", "ytsearch20:${args[0]}",
     ])
@@ -230,7 +231,7 @@ priv fn has_mutagen() -> bool needs { std.sys.Process } {
 }
 
 /// `[whole, music folder, archive, thumbnails, address, extra arguments...]`
-priv fn download_job(args: Vec<str>) -> u64 needs { std.sys.Process } {
+priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Process } {
     if args.len() < 5 { return 2 }
     let whole = args[0] == "1"
     let which: str = if whole { "--yes-playlist" } else { "--no-playlist" }
@@ -241,7 +242,7 @@ priv fn download_job(args: Vec<str>) -> u64 needs { std.sys.Process } {
     for a in extra { listing.push(a.clone()) }
     listing.push("--")
     listing.push(args[4].clone())
-    let _ = run_through(listing)
+    let _ = run_into(log, listing)
 
     // A whole playlist gets a folder of its own. (yt-dlp rewrites a "/" that comes from a field.)
     let folder = if whole { "%(playlist_title)s/" } else { "" }
@@ -263,11 +264,15 @@ priv fn download_job(args: Vec<str>) -> u64 needs { std.sys.Process } {
     for a in extra { get.push(a.clone()) }
     get.push("--")
     get.push(args[4].clone())
-    run_through(get)
+    run_into(log, get)
 }
 
 /// `wax __job KIND ...`. Returns the exit status, which is also the log's last line.
-pub fn run_job(kind: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+pub fn run_job(kind: str, all: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if all.len() == 0 { return 2 }
+    let log = all[0].clone()
+    let args: Vec<str> = []
+    for i in 1..all.len() { args.push(all[i].clone()) }
     let code: u64 = match kind {
         "cover" => cover_job(args),
         "thumbs" => {
@@ -285,10 +290,10 @@ pub fn run_job(kind: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Proc
             }
             0
         }
-        "decode" => decode_job(args),
+        "decode" => decode_job(log, args),
         "lyrics" => lyrics_job(args),
-        "search" => search_job(args),
-        "download" => download_job(args),
+        "search" => search_job(log, args),
+        "download" => download_job(log, args),
         _ => 2,
     }
     std.sys.Stdio.write_out("\nWAXEXIT ${code}\n") ?? ()

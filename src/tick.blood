@@ -114,7 +114,12 @@ priv fn App.poll_jobs(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process, s
             if !a.downloads[i].done || a.downloads[i].collected { continue }
             a.downloads[i].collected = true
             let _ = delete_file(with_ext(a.downloads[i].log, "job"))
-            let _ = delete_file(a.downloads[i].log)
+            // A failure's log is the only full account of it.
+            if a.downloads[i].error.len() > 0 {
+                let _ = move_over(a.downloads[i].log, "${a.dirs.cache}/download-error.log")
+            } else {
+                let _ = delete_file(a.downloads[i].log)
+            }
             let title = a.downloads[i].title.clone()
             if a.downloads[i].list.len() > 0 {
                 let name = a.downloads[i].list.clone()
@@ -139,6 +144,8 @@ pub fn App.tick(mut a: App, now: u64) -> bool needs { std.sys.Fs, std.sys.Proces
     if a.player.fault.len() > 0 {
         a.say(a.player.fault)
         a.player.fault = ""
+        // The song we meant to carry on with never loaded.
+        a.resume_at = 0.0
     }
     if a.player.loads != a.loads_seen {
         a.loads_seen = a.player.loads
@@ -149,6 +156,13 @@ pub fn App.tick(mut a: App, now: u64) -> bool needs { std.sys.Fs, std.sys.Proces
         changed = true
     }
     if a.follow() { changed = true }
+    // A restored queue starts with the cursor on the song it was on.
+    if a.want_cursor && a.player.has_current && a.player.index < a.player.queue.len() {
+        a.want_cursor = false
+        a.refresh()
+        a.find_playing()
+        changed = true
+    }
     if now >= a.next_poll {
         a.next_poll = now + 200_000_000
         if a.poll_jobs() { changed = true }

@@ -158,6 +158,30 @@ pub fn decimal(s: str) -> f64 { std.num.parse_f64(s.trim()) ?? 0.0 }
 
 pub fn lower(s: str) -> str { std.text.lower(s) }
 
+/// Lower case with the common Latin accents dropped, for matching.
+pub fn folded(s: str) -> str {
+    let groups = [
+        ("a", "àáâãäåāăą"), ("c", "çćĉċč"), ("d", "ďđ"), ("e", "èéêëēĕėęě"), ("g", "ĝğġģ"), ("i", "ìíîïĩīĭįı"),
+        ("l", "ĺļľł"), ("n", "ñńņň"), ("o", "òóôõöøōŏő"), ("r", "ŕŗř"), ("s", "śŝşšș"), ("t", "ţťŧț"),
+        ("u", "ùúûüũūŭůűų"), ("y", "ýÿŷ"), ("z", "źżž"),
+    ]
+    let out = ""
+    for c in lower(s).chars() {
+        let v = c.to_u64().to_u32()
+        let one = std.text.from_scalar(v)
+        if v >= 0xC0 {
+            for g in groups {
+                if g.1.contains(one) {
+                    one = g.0.clone()
+                    break
+                }
+            }
+        }
+        out.push(one)
+    }
+    out
+}
+
 pub fn width(s: str) -> u64 { std.text.str_width(s) }
 
 /// `s` cut to `w` columns with an ellipsis.

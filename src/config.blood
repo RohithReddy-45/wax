@@ -22,6 +22,8 @@ pub struct Config {
     /// Extra arguments, separated by spaces.
     mpv_args: str = ""
     ytdlp_args: str = ""
+    /// "plain" or "full" to overrule the guess about which characters the screen can show.
+    glyphs: str = ""
 }
 
 pub fn parse_config(text: str, home: str) -> Config {
@@ -44,6 +46,7 @@ pub fn parse_config(text: str, home: str) -> Config {
             "fps" => c.fps = std.num.clamp(num(value), 1, 30),
             "mpv-args" => c.mpv_args = value.clone(),
             "ytdlp-args" => c.ytdlp_args = value.clone(),
+            "glyphs" => c.glyphs = value.clone(),
             _ => {},
         }
     }

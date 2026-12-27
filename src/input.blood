@@ -52,10 +52,7 @@ priv fn App.search_box(mut a: App) {
 }
 
 priv fn App.cancel_typing(mut a: App) {
-    if a.typing == TYPE_FILTER {
-        a.filter = ""
-        a.stale = true
-    }
+    if a.typing == TYPE_FILTER { a.clear_filter() }
     if a.typing == TYPE_NAME { a.picking = false }
     a.input = ""
     a.typing = TYPE_NONE
@@ -142,6 +139,8 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     // Keys may arrive faster than frames: act on the list as it is now.
     a.refresh()
+    // Once you have touched it the cursor is yours.
+    a.want_cursor = false
     if a.typing != TYPE_NONE {
         typing_key(mut a, code, ctrl)
         return .None
@@ -157,7 +156,14 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
         return .None
     }
     if a.help {
-        a.help = false
+        // Where it does not all fit, j and k read the rest; anything else closes it.
+        if a.help_cut && (code == 'j' || code == terminal.KEY_DOWN) {
+            a.help_at += 1
+        } else if a.help_cut && (code == 'k' || code == terminal.KEY_UP) {
+            if a.help_at > 0 { a.help_at -= 1 }
+        } else {
+            a.help = false
+        }
         return .None
     }
     if a.themes_open {
@@ -286,6 +292,7 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
         a.find_playing()
     } else if code == '?' {
         a.help = true
+        a.help_at = 0
     }
     .None
 }

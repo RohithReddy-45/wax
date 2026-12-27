@@ -105,6 +105,7 @@ pub fn remote(d: Dirs, cfg: Config, verb: str, args: Vec<str>) -> u8 needs {
             save_position(d, p)
         }
         p.quit()
+        tidy_run(d)
     } else if verb == "volume" {
         let v = signed(first)
         if first.len() == 0 {

@@ -89,6 +89,13 @@ pub struct App {
     view: u64 = 0
     zen: bool = false
     help: bool = false
+    /// How far the help is scrolled, and whether there is more of it than fits.
+    help_at: u64 = 0
+    help_cut: bool = false
+    /// Redraw with older characters only.
+    plain: bool = false
+    /// The cursor should go to the playing song once it is known.
+    want_cursor: bool = true
     cursors: Vec<Cursor> = []
     group: u64 = 0
     /// The artist, album or playlist being looked into; "" at the top.
@@ -229,7 +236,7 @@ pub fn App.now_text(a: App) -> (str, str, str) {
 
 priv fn matches(row: Row, want: Vec<str>) -> bool {
     if want.len() == 0 { return true }
-    let hay = lower("${row.main} ${row.sub} ${row.extra}")
+    let hay = folded("${row.main} ${row.sub} ${row.extra}")
     for w in want {
         if !hay.contains(w) { return false }
     }
@@ -304,7 +311,7 @@ pub fn App.refresh(mut a: App) {
     a.stale = false
     let want: Vec<str> = []
     if a.view != V_YOUTUBE {
-        for w in lower(a.filter).split(" ") {
+        for w in folded(a.filter).split(" ") {
             if w.len() > 0 { want.push(w.clone()) }
         }
     }
@@ -356,12 +363,31 @@ pub fn App.show_group(mut a: App, group: u64) {
     a.stale = true
 }
 
+/// Takes the filter off and leaves the cursor on the row it was on.
+pub fn App.clear_filter(mut a: App) {
+    if a.filter.len() == 0 { return }
+    let at = a.cursors[a.view].at
+    let held = at < a.rows.len()
+    let path = if held { a.rows[at].path.clone() } else { "" }
+    let main = if held { a.rows[at].main.clone() } else { "" }
+    let n = if held { a.rows[at].n } else { 0 }
+    a.filter = ""
+    a.stale = true
+    a.refresh()
+    if !held { return }
+    for i in 0..a.rows.len() {
+        if a.rows[i].path == path && a.rows[i].main == main && a.rows[i].n == n {
+            a.cursors[a.view].at = i
+            return
+        }
+    }
+}
+
 /// Out of a filter, a folder or a full screen, one step at a time.
 pub fn App.back(mut a: App) {
     if a.help { a.help = false; return }
     if a.filter.len() > 0 {
-        a.filter = ""
-        a.stale = true
+        a.clear_filter()
     } else if a.zen {
         a.zen = false
     } else if a.view == V_LIBRARY && a.open_group.len() > 0 {

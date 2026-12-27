@@ -23,6 +23,8 @@ pub struct Player {
     pos: f64 = 0.0
     duration: f64 = 0.0
     volume: u64 = 70
+    /// Whether `volume` is the player's own or one we set, not just the starting guess.
+    volume_known: bool = false
     mute: bool = false
     loop_all: bool = false
     loop_one: bool = false
@@ -37,9 +39,10 @@ pub struct Player {
     fault: str = ""
 }
 
-/// Where the player listens: a socket, or on Windows a pipe named after our own folder.
+/// Where the player listens: a socket, or on Windows a pipe named after our data folder. Not
+/// after the run folder there: Windows gives each kind of session its own temporary folder.
 pub fn socket_path(d: Dirs) -> str {
-    if on_windows() { "\\\\.\\pipe\\wax-${hash_name(d.run)}" } else { "${d.run}/mpv.sock" }
+    if on_windows() { "\\\\.\\pipe\\wax-${hash_name(d.data)}" } else { "${d.run}/mpv.sock" }
 }
 
 pub fn Player.connected(p: Player) -> bool { p.fd >= 0 || p.pipe != 0 }
@@ -166,7 +169,7 @@ priv fn Player.take_queue(mut p: Player, data: std.json.Value) {
     for i in 0..data.clone().len() {
         if data.at_view(i) is .Some(item) {
             let entry = item.clone()
-            queue.push(Song { path: field_str(entry, "filename"), title: field_str(entry, "title") })
+            queue.push(Song { path: portable(field_str(entry, "filename")), title: field_str(entry, "title") })
         }
     }
     p.queue = queue
@@ -220,7 +223,10 @@ pub fn Player.apply(mut p: Player, line: str) -> bool {
             return false
         }
         "duration" => p.duration = data.as_f64() ?? 0.0,
-        "volume" => p.volume = secs_of((data.as_f64() ?? 0.0) + 0.5),
+        "volume" => {
+            p.volume = secs_of((data.as_f64() ?? 0.0) + 0.5)
+            p.volume_known = true
+        }
         "mute" => p.mute = as_flag(data),
         "loop-playlist" => p.loop_all = looping(data),
         "loop-file" => p.loop_one = looping(data),
@@ -298,7 +304,7 @@ pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc, PipeSys } {
 /// Starts a player. `extra` comes from the settings file.
 pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
     let argv: Vec<str> = [
-        "mpv", "--idle=yes", "--no-video", "--no-terminal", "--force-window=no", "--audio-display=no",
+        "mpv", "--idle=yes", "--no-video", "--no-input-terminal", "--msg-level=all=error", "--term-osd=no", "--force-window=no", "--audio-display=no",
         "--gapless-audio=yes", "--replaygain=track", "--keep-open=no", "--ytdl-format=bestaudio/best",
     ]
     argv.push("--input-ipc-server=${socket_path(d)}")
@@ -353,6 +359,8 @@ pub fn Player.next(mut p: Player) needs { std.os.Libc, PipeSys } {
 pub fn Player.previous(mut p: Player) needs { std.os.Libc, PipeSys } {
     if p.pos > 3.0 || (p.index == 0 && !p.loop_all) {
         p.seek_to(0.0)
+        // So that a second press straight after goes to the song before.
+        if p.has_current { p.pos = 0.0 }
     } else {
         p.command([quoted("playlist-prev"), quoted("weak")])
     }
@@ -369,9 +377,15 @@ pub fn Player.seek_to(mut p: Player, at: f64) needs { std.os.Libc, PipeSys } {
 }
 
 pub fn Player.louder(mut p: Player, by: i64) needs { std.os.Libc, PipeSys } {
-    let now = p.volume.to_i64() + by
-    p.set("volume", "${std.num.clamp(now, 0, 130)}")
-    if p.mute { p.set("mute", "false") }
+    let now = std.num.clamp(p.volume.to_i64() + by, 0, 130)
+    p.set("volume", "${now}")
+    // Not waiting to hear it back: the next press counts from here.
+    p.volume = now.to_u64()
+    p.volume_known = true
+    if p.mute {
+        p.set("mute", "false")
+        p.mute = false
+    }
 }
 
 pub fn Player.toggle_mute(mut p: Player) needs { std.os.Libc, PipeSys } {

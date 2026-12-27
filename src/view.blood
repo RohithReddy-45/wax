@@ -257,7 +257,7 @@ priv fn keys_help() -> Vec<(str, str)> {
     ]
 }
 
-priv fn paint_help(mut g: terminal.Grid, a: App, cols: u64, rows: u64) -> Rect {
+priv fn paint_help(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) -> Rect {
     let t = a.theme
     let all = keys_help()
     let two = cols >= 76 && all.len() > 0
@@ -271,13 +271,17 @@ priv fn paint_help(mut g: terminal.Grid, a: App, cols: u64, rows: u64) -> Rect {
     }
     let tall = std.num.max(split, all.len() - split) + 2
     let r = centred(cols, rows, w, tall)
-    let inner = card(mut g, t, r, "keys · any key closes")
+    a.help_cut = r.h < tall
+    let inner = card(mut g, t, r, if a.help_cut { "keys · j k scroll · esc closes" } else { "keys · any key closes" })
     if inner.h == 0 { return r }
+    let more = tall - 2
+    a.help_at = if more > inner.h { std.num.min(a.help_at, more - inner.h) } else { 0 }
     let column_w = if two { inner.w / 2 } else { inner.w }
     for i in 0..all.len() {
         let col: u64 = if i >= split { 1 } else { 0 }
-        let line = if i >= split { i - split } else { i }
-        if line >= inner.h { continue }
+        let at = if i >= split { i - split } else { i }
+        if at < a.help_at || at - a.help_at >= inner.h { continue }
+        let line = at - a.help_at
         let x = inner.x + col * column_w
         let y = inner.y + line
         if all[i].1.len() == 0 {
@@ -378,7 +382,7 @@ pub fn paint_popups(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) -> R
     if a.themes_open {
         paint_themes(mut g, mut a, cols, rows)
     } else if a.help {
-        paint_help(mut g, a, cols, rows)
+        paint_help(mut g, mut a, cols, rows)
     } else if a.ask.kind != ASK_NONE {
         paint_ask(mut g, a, cols, rows)
     } else {

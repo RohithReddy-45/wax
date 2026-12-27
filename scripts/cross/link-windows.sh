@@ -14,4 +14,4 @@ while [ $n -gt 0 ]; do
     *) set -- "$@" "$a" ;;
   esac
 done
-exec zig cc -target x86_64-windows-gnu "$@" "$here/msvc-shim.c"
+exec zig cc -target x86_64-windows-gnu "$@" "$here/msvc-shim.c" -luser32

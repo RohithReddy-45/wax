@@ -73,6 +73,7 @@ usage: wax [--dir FOLDER]        open the player (press ? for the keys)
        wax seek +10 | -10 | 90
        wax add FILE|LINK...      put on the end of the queue
        wax get LINK              download a song or a playlist
+       wax --dump [--size WxH]   print one frame of the screen as text
        wax --version
 """
 
@@ -163,6 +164,8 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
     let ending: Command = .None
     // Ask to be told when the window loses and regains the keyboard.
     send(mut h, "\x1b[?1004h")
+    // Keep the window's title, to give it back.
+    send(mut h, "\x1b[22;0t")
     while ending == .None && h.is_tty() {
         let now = h.now()
         let dt = std.num.min(now - last, 300_000_000).to_f64() / 1_000_000_000.0
@@ -185,11 +188,17 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
         }
         if now >= next_state {
             next_state = now + 5_000_000_000
-            save_position(a.dirs, a.player)
+            // Not while a restored song is still on its way to where it was.
+            if a.resume_at <= 0.0 { save_position(a.dirs, a.player) }
+            if a.player.volume_known && a.player.volume != a.cfg.volume {
+                a.cfg.volume = a.player.volume
+                save_config(a.dirs, a.cfg)
+            }
         }
 
         // A resize clears the screen, pictures and large text with it.
-        let grid = (u.cols.to_u64(), u.rows.to_u64())
+        let cells = h.size()
+        let grid = (u.cols.to_u64(), u.rows.to_u64() + cells.ws_xpixel.to_u64() * 65536 + cells.ws_ypixel.to_u64() * 4294967296)
         if grid != grid_seen {
             grid_seen = grid
             ground = ground_code(CLEAR)
@@ -227,6 +236,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
                 }
             } else {
                 paint(mut u.grid, mut a, u.cols.to_u64(), u.rows.to_u64())
+                if a.plain { soften(mut u.grid) }
             }
             u.dirty = true
         }
@@ -316,7 +326,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
             }
         }
     }
-    send(mut h, "\x1b[?1004l")
+    send(mut h, "\x1b[?1004l\x1b[23;0t")
     if can_draw {
         gfx.reset()
         send(mut h, gfx.take())
@@ -352,9 +362,13 @@ priv fn dump(mut a: App, o: Options) -> str needs {
     out
 }
 
+priv fn cfg_plain(c: Config) -> bool needs { std.sys.Env, ConsoleSys } {
+    c.glyphs == "plain" || (c.glyphs != "full" && old_console())
+}
+
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, PipeSys,
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, PipeSys, ConsoleSys,
     } {
         let args = std.os.args()
         // Two commands wax gives itself: start something on its own, and do a slow job.
@@ -372,7 +386,7 @@ pub fn main() -> u8 {
         }
         let o = parse_options(args)
         if o.help {
-            std.sys.Stdio.write_out(USAGE) ?? ()
+            std.sys.Stdio.write_out("${USAGE}\n") ?? ()
             return 0
         }
         if o.bad.len() > 0 {
@@ -400,13 +414,16 @@ pub fn main() -> u8 {
         a.lib.scan(a.dirs)
         a.probe_job = a.lib.probe(a.dirs)
         a.reload_lists()
+        a.plain = cfg_plain(a.cfg)
         if o.dump {
             std.sys.Stdio.write_out(dump(mut a, o)) ?? ()
             return 0
         }
         a.downloads = pending_downloads(a.dirs)
 
-        let h = terminal.Host.open_options(terminal.HostOptions {})
+        // Terminal.app prints what it is asked about itself instead of answering, so ask nothing.
+        let asks = env_or("TERM_PROGRAM", "") != "Apple_Terminal"
+        let h = terminal.Host.open_options(terminal.HostOptions { probes: asks, kitty: asks })
         if !h.is_tty() {
             let _ = terminal.Host.close(move h)
             std.sys.Stdio.eprintln("wax: needs a terminal")
@@ -425,16 +442,20 @@ pub fn main() -> u8 {
         let caps = terminal.caps_from_env()
         if on_windows() && !(caps.color is .Mono) { caps.color = terminal.ColorDepth.Truecolor }
         let u = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
+        // Key presses only. Told about releases too, the one for the key that quits arrives
+        // after we have gone and is typed into the shell.
+        if u.modes.kitty != 0 { u.modes.kitty = 5u8 }
         let ending = run_loop(mut a, mut h, mut u)
         let status = terminal.Host.close(move h).to_u8()
 
         if a.player.connected() {
             save_queue(a.dirs, a.player)
-            save_position(a.dirs, a.player)
-            a.cfg.volume = a.player.volume
+            if a.resume_at <= 0.0 { save_position(a.dirs, a.player) }
+            if a.player.volume_known { a.cfg.volume = a.player.volume }
             // Leave a player behind only while it is making sound.
             if ending == .Stop || !a.playing() {
                 a.player.quit()
+                tidy_run(a.dirs)
             } else {
                 std.sys.Stdio.write_out("still playing · wax toggle pauses, wax stop ends it\n") ?? ()
             }

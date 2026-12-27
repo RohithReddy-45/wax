@@ -213,7 +213,8 @@ priv fn top_bar(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, head: u64, cols:
         if x + w > cols { break }
         let on = i == a.view && !a.zen
         if on {
-            a.anchors.still.push(pill_put(mut gfx, "tab", 1, x * cw + 3, y + 3, w * cw - 6, tall - 6, (tall - 6) / 2, t.accent, 255, Z_SOFT + 1))
+            let inset: u64 = if row > 0 { 3 } else { 0 }
+            a.anchors.still.push(pill_put(mut gfx, "tab", 1, x * cw + 3, y + inset, w * cw - 6, tall - 2 * inset, (tall - 2 * inset) / 2, t.accent, 255, Z_SOFT + 1))
         }
         let style = if on { strong(on_accent(t), t.accent) } else { plain(t.soft, t) }
         let _ = put(mut g, x + pad, row, w - pad, names[i], style)

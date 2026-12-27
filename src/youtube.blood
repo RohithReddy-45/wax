@@ -126,7 +126,7 @@ pub fn Download.read_log(mut j: Download, log: str) -> bool {
         } else if line.starts_with("ERROR:") {
             failed += 1
             let rest: str = line[6..line.len()].clone()
-            j.error = rest.trim().clone()
+            j.error = reason(rest.trim().clone())
         }
     }
     j.saved = saved
@@ -138,6 +138,21 @@ pub fn Download.read_log(mut j: Download, log: str) -> bool {
         if code != 0 && j.error.len() == 0 { j.error = "yt-dlp stopped (exit ${code})" }
     }
     before != "${j.percent}.${j.item}.${j.of}.${j.saved}.${j.skipped}.${j.done}.${j.title}.${j.speed}"
+}
+
+/// What yt-dlp complained of, put so that the part that matters is not cut off.
+pub fn reason(message: str) -> str {
+    if message.contains("Sign in to confirm") { return "YouTube wants a sign-in: set ytdlp-args=--cookies-from-browser firefox" }
+    // "[youtube] ID: what went wrong"
+    if message.starts_with("[") {
+        let parts = message.split(": ")
+        if parts.len() > 1 {
+            let out = parts[1].clone()
+            for i in 2..parts.len() { out.push(": ${parts[i]}") }
+            return out
+        }
+    }
+    message.clone()
 }
 
 /// Downloads not yet taken in: still going, or finished while nobody was looking.

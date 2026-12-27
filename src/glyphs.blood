@@ -1,0 +1,109 @@
+/// Stand-ins for the characters the old Windows console and the Linux console have no shapes
+/// for. Their fonts stop at halves and full blocks: no quarters, eighths or most icons.
+namespace wax
+
+/// The console window itself, to tell the old Windows console from a newer terminal.
+pub extern service ConsoleSys {
+    @target(os: "windows")
+    fn console_window() -> u64 = "GetConsoleWindow";
+    @target(os: "windows")
+    fn window_class(window: u64, @ptr mut into: [u8], max: i32) -> i32 = "GetClassNameA";
+}
+
+/// Whether this screen can only show the older characters.
+pub fn old_console() -> bool needs { std.sys.Env, ConsoleSys } {
+    if std.os.target() is .Windows {
+        // Newer terminals give programs a hidden stand-in window of a different class.
+        let name: [u8; 64] = [0; 64]
+        let window = ConsoleSys.console_window()
+        if window == 0 { return false }
+        let got = ConsoleSys.window_class(window, mut name, 64)
+        let want: [u8] = "ConsoleWindowClass"
+        if got < 0 || got.to_u64() != want.len() { return false }
+        for i in 0..want.len() {
+            if name[i] != want[i] { return false }
+        }
+        true
+    } else {
+        env_or("TERM", "") == "linux"
+    }
+}
+
+/// The older character nearest to `code`, or `code` itself.
+pub fn older(code: u32) -> u32 {
+    match code {
+        // Logo, shuffle, repeat.
+        0x25C9 => 0x25CF, 0x21C4 => 0x2194, 0x21BB => 0x221E,
+        // Arrowheads.
+        0x25C0 => 0x25C4, 0x25B6 => 0x25BA, 0x25B8 => 0x25BA,
+        // Thin and half lines.
+        0x258F => 0x2502, 0x2595 => 0x2502, 0x2578 => 0x2500,
+        // Eighths: a floor line, a half or a full block.
+        0x2581 => 0x5F,
+        0x2582 => 0x2584, 0x2583 => 0x2584, 0x2585 => 0x2584,
+        0x2586 => 0x2588, 0x2587 => 0x2588,
+        0x2594 => 0x2580,
+        // Tick and cross.
+        0x2713 => 0x221A, 0x2717 => 0x78,
+        _ => code,
+    }
+}
+
+/// Which quarters a block character inks (1 top left, 2 top right, 4 bottom left, 8 bottom
+/// right), for those that are not halves or the full block; 0 otherwise.
+priv fn quarters(code: u32) -> u64 {
+    match code {
+        0x2598 => 1, 0x259D => 2, 0x2596 => 4, 0x259E => 6, 0x259B => 7, 0x2597 => 8, 0x259A => 9,
+        0x259C => 11, 0x2599 => 13, 0x259F => 14, _ => 0,
+    }
+}
+
+priv fn packed(c: terminal.Color) -> Option<u32> {
+    match c {
+        .Rgb { r, g, b } => .Some(rgb(r.to_u64(), g.to_u64(), b.to_u64())),
+        _ => .None,
+    }
+}
+
+/// A quartered cell redrawn as a top and a bottom half, each the blend of its two quarters.
+priv fn halve(mut g: terminal.Grid, x: u64, y: u64, mask: u64, style: terminal.Style) {
+    let top = (mask & 1) + ((mask >> 1) & 1)
+    let bottom = ((mask >> 2) & 1) + ((mask >> 3) & 1)
+    if packed(style.fg) is .Some(front) {
+        if packed(style.bg) is .Some(back) {
+            let upper = mix(back, front, top, 2)
+            let lower = mix(back, front, bottom, 2)
+            if upper == lower {
+                dot(mut g, x, y, 0x20, terminal.style_full(style.fg, terminal.hex_color(upper), style.attr))
+            } else {
+                dot(mut g, x, y, 0x2580, terminal.style_full(terminal.hex_color(upper), terminal.hex_color(lower), style.attr))
+            }
+            return
+        }
+    }
+    // Nothing behind to blend with: each half is either inked or left alone.
+    let code: u32 = if top > 0 && bottom > 0 { 0x2588 } else if top > 0 { 0x2580 } else { 0x2584 }
+    dot(mut g, x, y, code, style)
+}
+
+/// Goes over a painted frame and replaces what an old console cannot show.
+pub fn soften(mut g: terminal.Grid) {
+    for y in 0..g.rows {
+        for x in 0..g.cols {
+            let code = 0u32
+            let count = 0u64
+            for c in terminal.cell_text(g, x, y).chars() {
+                code = c.to_u64().to_u32()
+                count += 1
+            }
+            // Everything older than the arrows is in every font.
+            if count != 1 || code < 0x2190 { continue }
+            let mask = quarters(code)
+            if mask != 0 {
+                halve(mut g, x, y, mask, terminal.cell_style(g, x, y))
+            } else if older(code) != code {
+                dot(mut g, x, y, older(code), terminal.cell_style(g, x, y))
+            }
+        }
+    }
+}

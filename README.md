@@ -54,6 +54,18 @@ and leaves the music playing; `Q` stops it.
 The mouse works too: tabs, rows (click again to play), the seek bar, the buttons
 and the volume.
 
+## macOS and Windows
+
+Both builds are made on Linux with `scripts/dist.sh`. They need the same
+programs on the search path, and they are young: Linux is where wax gets used.
+
+On macOS, Ghostty gets the picture screen; iTerm2 and Terminal.app get the text
+one. On Windows every terminal gets the text screen. Settings are in
+`%APPDATA%\wax\config`, logs in `%LOCALAPPDATA%\wax\cache`.
+
+The old Windows console (not Windows Terminal) and the Linux console have fonts
+with fewer shapes, so wax draws them a plainer record and icons.
+
 ## Getting music
 
 Press `y`, then paste a link or type a song name. You can also paste a link
@@ -63,6 +75,8 @@ anywhere in the app.
 - A playlist link downloads into its own folder and becomes a playlist.
 - Downloads carry on if you close the screen. Songs already fetched are skipped
   (recorded in `archive.txt` in the music folder).
+- If a download fails, yt-dlp's full account of the last one is in
+  `download-error.log` in the cache folder (`~/.cache/wax`).
 
 ## From scripts and key bindings
 
@@ -94,6 +108,7 @@ a live preview.
 | `fps` | frames a second while something moves, default 10 |
 | `opacity` | how solid the backdrop is, 0 to 100, default 100 |
 | `see-through` | `on` keeps the terminal's background |
+| `glyphs` | `plain` or `full`, if wax guesses wrong which characters your screen can show |
 | `mpv-args`, `ytdlp-args` | extra arguments, e.g. `ytdlp-args=--cookies-from-browser firefox` if YouTube asks you to sign in |
 
 While open, wax sets the window's background to the theme's, so no frame of
