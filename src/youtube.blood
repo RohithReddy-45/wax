@@ -176,6 +176,27 @@ pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.P
     out
 }
 
+/// Notes the videos already in the library, from the address saved inside each file, so that
+/// yt-dlp passes over them even where its own record has lost them or never had them.
+pub fn remember_downloads(music: str, addresses: Vec<str>) needs { std.sys.Fs } {
+    let path = "${music}/archive.txt"
+    let text = read_or_empty(path)
+    let known: Map<str, bool> = Map.new()
+    for line in text.split("\n") { known.insert(line.trim().clone(), true) }
+    let more = ""
+    for address in addresses {
+        let id = video_id(address)
+        if id.len() == 0 { continue }
+        let entry = "youtube ${id}"
+        if known.contains(entry) { continue }
+        known.insert(entry.clone(), true)
+        more.push("${entry}\n")
+    }
+    if more.len() == 0 { return }
+    let gap = if text.len() > 0 && !text.ends_with("\n") { "\n" } else { "" }
+    let _ = write_file(path, "${text}${gap}${more}")
+}
+
 /// Drops a video from the download record, so that a deleted song can be fetched again.
 pub fn forget_download(music: str, id: str) needs { std.sys.Fs } {
     if id.len() == 0 { return }

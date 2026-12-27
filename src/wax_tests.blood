@@ -780,3 +780,14 @@ test "a playlist's missing files are told apart from the ones that can play" {
         assert a.describe("/music/Song 1.opus", "").1 != "not in your library"
     }
 }
+
+test "songs already in the library are not fetched again" {
+    provide { std.sys.Host } {
+        let music = scratch("wax-tests-archive")
+        try { std.sys.Fs.make_dir_all(music)? } catch { std.sys.IoError { .. } => {} }
+        let _ = write_file("${music}/archive.txt", "youtube AAAAAAAAAAA\n")
+        remember_downloads(music, ["https://youtu.be/AAAAAAAAAAA", "https://www.youtube.com/watch?v=BBBBBBBBBBB", "https://youtu.be/BBBBBBBBBBB", ""])
+        assert read_or_empty("${music}/archive.txt") == "youtube AAAAAAAAAAA\nyoutube BBBBBBBBBBB\n"
+        let _ = delete_file("${music}/archive.txt")
+    }
+}

@@ -124,6 +124,9 @@ priv fn card_put(mut gfx: Gfx, name: str, r: Rect, t: Theme) -> Put needs { std.
 }
 
 priv fn back_put(a: App, mut gfx: Gfx, cols: u64, rows: u64) -> Put needs { std.sys.Fs } {
+    // None in a compact window. A picture cannot reach into the terminal's padding, or the pixels
+    // that do not make a whole cell, so there it would sit in a frame. The plain ground fills both.
+    if panels(cols, rows, false).mini { return whole(0, 1, 0, 0, 0, 0, Z_BACK) }
     let t = a.theme
     let alpha = a.cfg.opacity * 255 / 100
     let washed = a.cfg.theme == THEME_COVER && a.cover.ready()

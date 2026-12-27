@@ -65,6 +65,11 @@ pub fn remote(d: Dirs, cfg: Config, verb: str, args: Vec<str>) -> u8 needs {
         }
         try { std.sys.Fs.make_dir_all(cfg.music)? } catch { std.sys.IoError { .. } => {} }
         let whole = link_kind(first) is .Playlist
+        let library = Library { root: cfg.music.clone() }
+        library.scan(d)
+        let have: Vec<str> = []
+        for t in library.tracks { have.push(t.url.clone()) }
+        remember_downloads(cfg.music, have)
         let job = start_download(d, wall_stamp(), cfg.music, first, whole, first, words(cfg.ytdlp_args))
         if job.pid == 0 {
             std.sys.Stdio.eprintln("wax: could not start the download")
