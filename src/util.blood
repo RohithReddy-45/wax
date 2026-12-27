@@ -35,13 +35,14 @@ pub fn find_dirs() -> Dirs needs { std.sys.Env } {
     if on_windows() {
         let local = portable(env_or("LOCALAPPDATA", "${home}/AppData/Local"))
         let roaming = portable(env_or("APPDATA", "${home}/AppData/Roaming"))
-        let temp = portable(env_or("TEMP", "${local}/Temp"))
         return Dirs {
             home,
             cache: xdg_or("XDG_CACHE_HOME", "${local}/wax/cache"),
             config: xdg_or("XDG_CONFIG_HOME", "${roaming}/wax"),
             data: xdg_or("XDG_DATA_HOME", "${local}/wax/data"),
-            run: xdg_or("XDG_RUNTIME_DIR", "${temp}/wax-${user}"),
+            // Not under TEMP, which differs between one person's sessions: a `wax stop` from
+            // another one has to find what the player left.
+            run: xdg_or("XDG_RUNTIME_DIR", "${local}/wax/run"),
         }
     }
     Dirs {

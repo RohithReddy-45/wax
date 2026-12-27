@@ -39,10 +39,9 @@ pub struct Player {
     fault: str = ""
 }
 
-/// Where the player listens: a socket, or on Windows a pipe named after our data folder. Not
-/// after the run folder there: Windows gives each kind of session its own temporary folder.
+/// Where the player listens: a socket, or on Windows a pipe named after our own folder.
 pub fn socket_path(d: Dirs) -> str {
-    if on_windows() { "\\\\.\\pipe\\wax-${hash_name(d.data)}" } else { "${d.run}/mpv.sock" }
+    if on_windows() { "\\\\.\\pipe\\wax-${hash_name(d.run)}" } else { "${d.run}/mpv.sock" }
 }
 
 pub fn Player.connected(p: Player) -> bool { p.fd >= 0 || p.pipe != 0 }
