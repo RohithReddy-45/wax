@@ -336,7 +336,14 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
         gfx.reset()
         send(mut h, gfx.take())
     }
-    if ground != ground_code(CLEAR) { send(mut h, ground_code(CLEAR)) }
+    if ground != ground_code(CLEAR) {
+        send(mut h, ground_code(CLEAR))
+        // iTerm2 is a column wider for a moment after its background changes. A shell that
+        // draws its prompt just then leaves a stray "%" behind, so let it settle first.
+        if env_or("TERM_PROGRAM", "") == "iTerm.app" || env_or("LC_TERMINAL", "") == "iTerm2" {
+            std.time.sleep(std.time.millis(350))
+        }
+    }
     if ending == .None { .Quit } else { ending }
 }
 
