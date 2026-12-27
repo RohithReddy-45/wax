@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 (2026-12-27)
+
+- Lighter: in kitty, wax uses about half the CPU, and the ring around the record is no longer
+  reloaded every frame. mpv starts without the scripts for its window, saving CPU and about 11 MB.
+  The text screen sends the terminal a third less. Recordings over 20 minutes are not unpacked for a
+  waveform.
+- `e` queues everything in the list, or everything a filter left. `x` no longer removes songs.
+- A playlist that names missing files skips them and says how many.
+- Fixed a flicker where words appeared before their pictures had moved.
+
 ## 0.1.0 (2026-12-27)
 
 The first release.

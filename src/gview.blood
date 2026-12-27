@@ -552,8 +552,8 @@ priv fn hints_of(a: App) -> str {
     if a.typing == TYPE_FILTER { return "enter keep · esc clear" }
     if a.typing == TYPE_SEARCH { return "enter go · esc leave" }
     if a.view == V_QUEUE { return "enter play · d remove · J K move · S save · z full screen · ? keys" }
-    if a.view == V_LIBRARY { return "enter play · a queue · A playlist · [ ] group · / filter · ? keys" }
-    if a.view == V_LISTS { return "enter open · a queue all · d delete · ? keys" }
+    if a.view == V_LIBRARY { return "enter play · a queue · e all · A playlist · [ ] group · / filter · ? keys" }
+    if a.view == V_LISTS { return "enter open · a queue one · e queue all · d delete · ? keys" }
     "y search · enter download · a stream · d stop · ? keys"
 }
 
@@ -936,29 +936,29 @@ pub fn scene_now(mut a: App, mut gfx: Gfx) -> Vec<Put> needs { std.sys.Fs } {
             sw: atlas.cell, sh: atlas.cell, x: rx + corner, y: ry + corner, z: Z_LABEL,
         })
 
-        // The ring is redrawn only when a bar has moved a step.
+        // The ring: every bar at every height is already in the terminal, and only the choice of
+        // which to show changes.
         let half = ring_bars(g)
-        let levels: Vec<u64> = Vec.with_capacity(half)
-        let heights = version.clone()
-        for k in 0..half {
+        let sheet = "${side}.${look(t)}"
+        if !gfx.has("bars", sheet) {
+            let made = ring_sheet(g, t)
+            let _ = gfx.upload("bars", sheet, made.0)
+            gfx.bars = made.1
+        }
+        for n in 0..half * 2 {
             // Low notes at the bottom; both sides read the same bands.
+            let k = n % half
             let at = k * (BANDS - 1) * 100 / std.num.max(half - 1, 1)
             let i = at / 100
             let f = (at % 100).to_f64() / 100.0
             let v = a.bars[i] * (1.0 - f) + a.bars[std.num.min(i + 1, BANDS - 1)] * f
             let level = std.num.min((v * (LEVELS - 1).to_f64() + 0.5).to_u64(), LEVELS - 1)
-            levels.push(level)
-            heights.push(".${level}")
+            let bar = gfx.bars[n * LEVELS + level]
+            out.push(Put {
+                image: gfx.id("bars"), pid: (n + 1).to_u32(), sx: bar.sx, sy: bar.sy, sw: bar.w, sh: bar.h,
+                x: rx + bar.x, y: ry + bar.y, z: Z_RING,
+            })
         }
-        if !gfx.has("ring", heights) {
-            if gfx.ring.w != side {
-                gfx.ring = canvas(side, side)
-                gfx.ring_dirty.clear()
-            }
-            draw_ring(mut gfx.ring, mut gfx.ring_dirty, g, t, levels)
-            gfx.upload_ring(heights)
-        }
-        out.push(whole(gfx.id("ring"), 1, side, side, rx, ry, Z_RING))
 
         // The arm moves slowly: a new picture only when it has moved a visible step.
         let progress = (progress_of(a) * 150.0).to_u64()

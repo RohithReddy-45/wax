@@ -18,7 +18,11 @@ priv struct Disc {
     hy: f64
     sin: f64
     cos: f64
-    spin: f64
+    /// The directions of the two dust marks.
+    mark_x: f64
+    mark_y: f64
+    other_x: f64
+    other_y: f64
 }
 
 priv fn away(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
@@ -30,12 +34,6 @@ priv fn away(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     let dx = x - ax - vx * k
     let dy = y - ay - vy * k
     std.f64.sqrt(dx * dx + dy * dy)
-}
-
-priv fn angle_gap(a: f64, b: f64) -> f64 {
-    let d = std.f64.abs(a - b)
-    while d > 6.283185307179586 { d = d - 6.283185307179586 }
-    if d > 3.141592653589793 { 6.283185307179586 - d } else { d }
 }
 
 /// The colour at one point, or `CLEAR` outside everything.
@@ -79,9 +77,9 @@ priv fn shade(k: Disc, t: Theme, cover: Cover, x: f64, y: f64) -> u32 {
     let part = d / k.r
     // The gaps between songs.
     if std.f64.abs(part - 0.66) < 0.012 || std.f64.abs(part - 0.83) < 0.012 { c = 0x2b2b33 }
-    let turn = std.f64.atan2(dy, dx)
-    // Light off the grooves: two wedges that stay put while the disc turns.
-    let gleam = std.f64.cos(2.0 * (turn + 0.75))
+    // Light off the grooves: two wedges that stay put while the disc turns. This is the cosine of
+    // twice (the angle + 0.75), written without finding the angle.
+    let gleam = ((dx * dx - dy * dy) * 0.0707372016677029 - 2.0 * dx * dy * 0.9974949866040544) / (d * d)
     if gleam > 0.0 {
         let g2 = gleam * gleam
         let strength = secs_of(g2 * g2 * g2 * 30.0)
@@ -89,7 +87,8 @@ priv fn shade(k: Disc, t: Theme, cover: Cover, x: f64, y: f64) -> u32 {
     }
     // A couple of dust marks that do turn.
     if part > 0.56 && part < 0.93 {
-        if (angle_gap(turn, k.spin + 0.4) < 0.09 && part < 0.76) || (angle_gap(turn, k.spin + 3.7) < 0.06 && part > 0.74) {
+        // Within 0.09 and 0.06 of a mark's angle: their cosines.
+        if (part < 0.76 && dx * k.mark_x + dy * k.mark_y > 0.995953 * d) || (part > 0.74 && dx * k.other_x + dy * k.other_y > 0.998201 * d) {
             c = mix(c, 0xffffff, 1, 6)
         }
     }
@@ -101,15 +100,46 @@ priv fn blend(sum: [u64; 3], n: u64) -> u32 {
     rgb(sum[0] / n, sum[1] / n, sum[2] / n)
 }
 
+/// Steps in one turn of the block record: its label is coarse, and redrawing it any finer costs
+/// the terminal far more than it shows.
+const TURN_STEPS: u64 = 16
+
+/// The block record as last worked out, kept until something it shows has moved.
+pub struct Painted {
+    key: str = ""
+    /// Each cell's character, ink and paper.
+    cells: Vec<(u32, u32, u32)> = []
+}
+
 /// Paints the record into `r`. `progress` (0 to 1) places the needle and `arm` says how far the
 /// arm has swung from its rest (0) onto the record (1).
 pub fn paint_record(
-    mut g: terminal.Grid, t: Theme, r: Rect, cover: Cover, spin: f64, progress: f64, arm: f64, aspect: u64,
+    mut g: terminal.Grid, t: Theme, r: Rect, cover: Cover, spin: f64, progress: f64, arm: f64, aspect: u64, mut kept: Painted,
 ) {
     if r.w < 8 || r.h < 4 { return }
+    let step = (spin / 6.283185307179586 * TURN_STEPS.to_f64()).to_u64() % TURN_STEPS
+    let place = ((if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }) * 100.0).to_u64()
+    let swung = (arm * 20.0 + 0.5).to_u64()
+    let key = "${r.w}.${r.h}.${aspect}.${step}.${place}.${swung}.${cover.key}.${cover.ready()}.${t.bg}.${t.accent}.${t.accent2}.${t.light}"
+    if key != kept.key {
+        kept.key = key
+        kept.cells = work_out(
+            t, r.w, r.h, cover, step.to_f64() / TURN_STEPS.to_f64() * 6.283185307179586, place.to_f64() / 100.0,
+            swung.to_f64() / 20.0, aspect,
+        )
+    }
+    for row in 0..r.h {
+        for col in 0..r.w {
+            let cell = kept.cells[row * r.w + col]
+            dot(mut g, r.x + col, r.y + row, cell.0, ink(cell.1, cell.2))
+        }
+    }
+}
+
+priv fn work_out(t: Theme, w: u64, h: u64, cover: Cover, spin: f64, progress: f64, arm: f64, aspect: u64) -> Vec<(u32, u32, u32)> {
     let a = aspect.to_f64() / 100.0
-    let width = r.w.to_f64()
-    let height = r.h.to_f64() * a
+    let width = w.to_f64()
+    let height = h.to_f64() * a
     let side = if width < height { width } else { height }
     let radius = side / 2.0 - 0.3
     // Room beside the disc lets the arm rest off it.
@@ -130,11 +160,14 @@ pub fn paint_record(
     let k = Disc {
         cx, cy, r: radius, label: radius * 0.56, px, py, tx, ty,
         hx: tx + (px - tx) * 0.2, hy: ty + (py - ty) * 0.2,
-        sin: std.f64.sin(spin), cos: std.f64.cos(spin), spin,
+        sin: std.f64.sin(spin), cos: std.f64.cos(spin),
+        mark_x: std.f64.cos(spin + 0.4), mark_y: std.f64.sin(spin + 0.4),
+        other_x: std.f64.cos(spin + 3.7), other_y: std.f64.sin(spin + 3.7),
     }
     let half = a / 2.0
-    for row in 0..r.h {
-        for col in 0..r.w {
+    let cells: Vec<(u32, u32, u32)> = Vec.with_capacity(w * h)
+    for row in 0..h {
+        for col in 0..w {
             let out: [u32; 4] = [CLEAR, CLEAR, CLEAR, CLEAR]
             for part in 0..4u64 {
                 let sum: [u64; 3] = [0, 0, 0]
@@ -169,9 +202,10 @@ pub fn paint_record(
                     out[part] = blend(sum, inked + empty)
                 }
             }
-            quads(mut g, r.x + col, r.y + row, out, t.bg)
+            cells.push(quad_cell(out, t.bg))
         }
     }
+    cells
 }
 
 /// The cover on its own, square and flat.

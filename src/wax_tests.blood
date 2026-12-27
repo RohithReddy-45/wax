@@ -434,16 +434,15 @@ test "the pieces of the record draw at any size" {
             assert label.w >= atlas.cell * atlas.cols
             assert alpha_at(label, atlas.cell / 2, atlas.cell / 2) == 255
         }
-        let ring = canvas(side, side)
-        let dirty: Vec<(u64, u64, u64, u64)> = []
-        let loud: Vec<u64> = Vec.filled(ring_bars(g), LEVELS - 1)
-        draw_ring(mut ring, mut dirty, g, t, loud)
-        assert dirty.len() == ring_bars(g) * 2
-        assert inked(ring) > 0
-        // A quieter frame wipes what the louder one drew.
-        let none: Vec<u64> = []
-        draw_ring(mut ring, mut dirty, g, t, none)
-        assert inked(ring) == 0
+        // Every bar at every height, each inside both the sheet and the record.
+        let made = ring_sheet(g, t)
+        assert made.1.len() == ring_bars(g) * 2 * LEVELS
+        for bar in made.1 {
+            assert bar.w > 0 && bar.h > 0
+            assert bar.sx + bar.w <= made.0.w && bar.sy + bar.h <= made.0.h
+            assert bar.x + bar.w <= side && bar.y + bar.h <= side
+        }
+        assert inked(made.0) > 0
         for progress in [0.0f64, 1.0] {
             for lift in [0.0f64, 1.0] {
                 let arm = arm_picture(g, t, progress, lift)
@@ -730,8 +729,14 @@ test "a late report of an earlier press does not undo a later one" {
         p.has_current = true
         p.pos = 47.0
         p.previous()
-        let _ = p.apply("{\"event\":\"property-change\",\"name\":\"time-pos\",\"data\":47.2}")
+        // An answer to a question put before the seek says nothing about now.
+        p.position_asked = 1
+        let _ = p.apply("{\"request_id\":1,\"data\":47.2,\"error\":\"success\"}")
         assert p.pos == 0.0
+        p.ask_position()
+        let _ = p.apply("{\"request_id\":${p.position_asked},\"data\":0.4,\"error\":\"success\"}")
+        assert p.pos == 0.4
+        assert !p.apply("{\"event\":\"playback-restart\"}") && p.position_due
     }
 }
 
@@ -759,5 +764,19 @@ test "the tabs never cover the name in a narrow window" {
             }
             gfx.reset()
         }
+    }
+}
+
+test "a playlist's missing files are told apart from the ones that can play" {
+    provide { std.sys.Host } {
+        let there = scratch("wax-tests-there.mp3")
+        let _ = write_file(there, "x")
+        let kept = playable([there.clone(), "/nowhere/gone.mp3", "https://youtu.be/IdByOJh71Ik"])
+        assert kept.len() == 2 && kept[0] == there
+        let _ = delete_file(there)
+        let a = busy_app()
+        assert a.describe("/music/gone.opus", "").1 == "not in your library"
+        assert a.describe("/elsewhere/song.opus", "").1 == ""
+        assert a.describe("/music/Song 1.opus", "").1 != "not in your library"
     }
 }

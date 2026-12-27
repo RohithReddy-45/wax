@@ -256,9 +256,11 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
         a.player.cycle_repeat()
     } else if code == 'a' {
         a.queue_selected()
+    } else if code == 'e' {
+        a.queue_all()
     } else if code == 'A' {
         a.start_pick()
-    } else if code == 'd' || code == 'x' {
+    } else if code == 'd' {
         a.delete_selected()
     } else if code == 'D' {
         if a.player.queue.len() > 0 {

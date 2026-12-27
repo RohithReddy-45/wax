@@ -31,6 +31,9 @@ pub struct Player {
     wait_volume: u64 = 0
     wait_position: u64 = 0
     wait_mode: u64 = 0
+    /// The position is asked for, not watched: the request that asked last, and whether one is due.
+    position_asked: u64 = 0
+    position_due: bool = false
     mute: bool = false
     loop_all: bool = false
     loop_one: bool = false
@@ -151,13 +154,20 @@ pub fn Player.connect(mut p: Player, sock: str) -> bool needs { std.sys.Unix, st
     p.wait_position = 0
     p.wait_mode = 0
     let names = [
-        "pause", "playlist", "playlist-pos", "time-pos", "duration", "volume", "mute", "loop-playlist",
-        "loop-file", "idle-active", "metadata", "user-data/wax/shuffled",
+        "pause", "playlist", "playlist-pos", "duration", "volume", "mute", "loop-playlist", "loop-file",
+        "idle-active", "metadata", "user-data/wax/shuffled",
     ]
     for i in 0..names.len() {
         p.command([quoted("observe_property"), "${i + 1}", quoted(names[i])])
     }
+    p.ask_position()
     true
+}
+
+/// Asks where the song is. Watched, mpv would report it some fifteen times a second; the screen
+/// carries its own clock forward and only needs checking now and then.
+pub fn Player.ask_position(mut p: Player) needs { std.os.Libc, PipeSys } {
+    p.position_asked = p.ask([quoted("get_property"), quoted("time-pos")])
 }
 
 priv fn field_str(v: std.json.Value, key: str) -> str {
@@ -211,6 +221,15 @@ priv fn Player.take_metadata(mut p: Player, data: std.json.Value) {
 pub fn Player.apply(mut p: Player, line: str) -> bool {
     let value = try { std.json.Value.parse(line)? } catch { std.json.Bad { .. } => return false }
     let event = field_str(value, "event")
+    if event == "start-file" {
+        p.pos = 0.0
+        return true
+    }
+    // After a load or a seek the position has jumped.
+    if event == "playback-restart" {
+        p.position_due = true
+        return false
+    }
     if event == "file-loaded" {
         p.loads += 1
         return true
@@ -229,27 +248,29 @@ pub fn Player.apply(mut p: Player, line: str) -> bool {
             if id.to_u64() >= p.wait_volume { p.wait_volume = 0 }
             if id.to_u64() >= p.wait_position { p.wait_position = 0 }
             if id.to_u64() >= p.wait_mode { p.wait_mode = 0 }
+            // Not one asked before a seek we have already shown.
+            if id.to_u64() == p.position_asked && p.wait_position == 0 {
+                let at: std.json.Value = value.get("data") ?? std.json.Value.Null
+                p.pos = at.as_f64() ?? p.pos
+            }
         }
         return false
     }
     if event != "property-change" { return false }
     let name = field_str(value, "name")
     if p.wait_volume != 0 && (name == "volume" || name == "mute") { return false }
-    if p.wait_position != 0 && name == "time-pos" { return false }
     if p.wait_mode != 0 && (name == "loop-playlist" || name == "loop-file" || name == "user-data/wax/shuffled") { return false }
     let data: std.json.Value = value.get("data") ?? std.json.Value.Null
     match name {
-        "pause" => p.paused = as_flag(data),
+        "pause" => {
+            p.paused = as_flag(data)
+            p.position_due = true
+        }
         "playlist" => p.take_queue(data),
         "playlist-pos" => {
             let at: i64 = data.as_i64() ?? -1
             p.has_current = at >= 0
             p.index = if at >= 0 { at.to_u64() } else { 0 }
-        }
-        // Not a reason to repaint: the clock on screen is carried forward and checked there.
-        "time-pos" => {
-            p.pos = data.as_f64() ?? 0.0
-            return false
         }
         "duration" => p.duration = data.as_f64() ?? 0.0,
         "volume" => {
@@ -319,6 +340,10 @@ pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc, PipeSys } {
     for line in lines {
         if p.apply(line) { changed = true }
     }
+    if p.position_due && !gone {
+        p.position_due = false
+        p.ask_position()
+    }
     if gone {
         p.close()
         p.has_current = false
@@ -337,6 +362,12 @@ pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) -> u64 needs { std.sys.F
         "--gapless-audio=yes", "--replaygain=track", "--keep-open=no", "--ytdl-format=bestaudio/best",
     ]
     argv.push("--input-ipc-server=${socket_path(d)}")
+    // mpv loads scripts for its on-screen window, each with a thread and memory of its own, and we
+    // open none. Only those this mpv knows: an older one refuses to start over an unknown option.
+    let known = run_text(["mpv", "--no-config", "--list-options"])
+    for name in ["osc", "load-console", "load-stats-overlay", "load-auto-profiles", "load-select", "load-commands", "load-positioning", "load-context-menu"] {
+        if known.contains(" --${name} ") { argv.push("--${name}=no") }
+    }
     argv.push("--volume=${volume}")
     for a in extra { argv.push(a.clone()) }
     launch("${d.cache}/mpv.log", argv)
@@ -366,6 +397,14 @@ pub fn Player.add(mut p: Player, path: str, play_now: bool) needs { std.os.Libc,
     if play_now {
         p.play(at)
     }
+}
+
+/// Puts the songs a file lists on the end of the queue, and starts on them if nothing is playing.
+pub fn Player.add_list(mut p: Player, file: str) needs { std.os.Libc, PipeSys } {
+    let at = p.queue.len()
+    let waiting = !p.has_current
+    p.command([quoted("loadlist"), quoted(file), quoted("append")])
+    if waiting { p.play(at) }
 }
 
 pub fn Player.play(mut p: Player, at: u64) needs { std.os.Libc, PipeSys } {
