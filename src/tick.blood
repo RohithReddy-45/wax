@@ -38,11 +38,15 @@ priv fn App.follow(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process } {
 priv fn done(log: str) -> bool needs { std.sys.Fs } { exit_of(read_or_empty(log)).is_some() }
 
 /// Turns a finished playlist download into a playlist, in the playlist's own order.
-priv fn App.make_list(mut a: App, name: str, ids: Vec<str>) needs { std.sys.Fs } {
+priv fn App.make_list(mut a: App, name: str, ids: Vec<str>, had: Vec<Had>) needs { std.sys.Fs } {
     let by_id: Map<str, str> = Map.new()
     for t in a.lib.tracks {
         let id = video_id(t.url)
         if id.len() > 0 { by_id.insert(id, t.path.clone()) }
+    }
+    // Songs you had under another upload belong in the list too.
+    for h in had {
+        if h.path.len() > 0 && !by_id.contains(h.id) { by_id.insert(h.id.clone(), h.path.clone()) }
     }
     let songs: Vec<str> = []
     for id in ids {
@@ -130,7 +134,10 @@ priv fn App.poll_jobs(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process, s
             if a.downloads[i].list.len() > 0 {
                 let name = a.downloads[i].list.clone()
                 let ids = a.downloads[i].ids.clone()
-                a.make_list(name, ids)
+                let had = a.downloads[i].had.clone()
+                let passed = had.len()
+                a.make_list(name, ids, had)
+                if passed > 0 { a.say("playlist ${list_name(name)}: ${count_of(passed, "song")} you had not fetched again") }
             } else if a.downloads[i].error.len() > 0 {
                 a.say("download failed: ${a.downloads[i].error}")
             } else if a.downloads[i].saved > 0 {

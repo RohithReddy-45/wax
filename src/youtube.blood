@@ -28,6 +28,8 @@ pub struct Download {
     /// The playlist's name and videos, in order, when a whole one was asked for.
     list: str = ""
     ids: Vec<str> = []
+    /// Songs passed over because you have them under another upload.
+    had: Vec<Had> = []
     /// Set once the library has taken in what arrived.
     collected: bool = false
 }
@@ -79,11 +81,14 @@ pub fn jobs_dir(d: Dirs) -> str { "${d.cache}/jobs" }
 
 /// Starts a download; `extra` comes from the settings file.
 pub fn start_download(
-    d: Dirs, stamp: u64, music: str, url: str, whole: bool, title: str, extra: Vec<str>,
+    d: Dirs, stamp: u64, music: str, url: str, whole: bool, title: str, extra: Vec<str>, have: Vec<Vec<str>>,
 ) -> Download needs { std.sys.Fs, std.sys.Process } {
     let log = "${jobs_dir(d)}/${stamp}.log"
+    // What you have, for the job to compare a playlist with.
+    let held = "${jobs_dir(d)}/${stamp}.have"
+    let _ = write_list(held, have)
     let args: Vec<str> = [
-        if whole { "1" } else { "0" }, music.clone(), "${music}/archive.txt", "${d.cache}/thumbs", url.clone(),
+        if whole { "1" } else { "0" }, music.clone(), "${music}/archive.txt", "${d.cache}/thumbs", url.clone(), held,
     ]
     for a in extra { args.push(a.clone()) }
     let pid = launch_job(log, "download", args)
@@ -94,9 +99,11 @@ pub fn start_download(
 /// Brings a download up to date from its log. Returns whether anything changed.
 pub fn Download.read_log(mut j: Download, log: str) -> bool {
     let before = "${j.percent}.${j.item}.${j.of}.${j.saved}.${j.skipped}.${j.done}.${j.title}.${j.speed}"
+    let known = j.had.len()
     let saved = 0u64
     let skipped = 0u64
     let ids: Vec<str> = []
+    let had: Vec<Had> = []
     let failed = 0u64
     for line in log.split("\n") {
         if line.starts_with("WAXP|") {
@@ -119,6 +126,9 @@ pub fn Download.read_log(mut j: Download, log: str) -> bool {
                 ids.push(f[1].clone())
                 if f[2].len() > 0 && f[2] != "NA" { j.list = f[2].clone() }
             }
+        } else if line.starts_with("WAXD\t") {
+            let f = line.split("\t")
+            if f.len() >= 4 { had.push(Had { id: f[1].clone(), title: f[2].clone(), path: f[3].clone() }) }
         } else if line.starts_with("WAXF|") {
             saved += 1
         } else if line.contains("has already been recorded in the archive") {
@@ -132,12 +142,14 @@ pub fn Download.read_log(mut j: Download, log: str) -> bool {
     j.saved = saved
     j.skipped = skipped
     j.ids = ids
+    let passed = had.len()
+    j.had = had
     if exit_of(log) is .Some(code) {
         j.done = true
         if code == 0 && failed == 0 { j.error = "" }
         if code != 0 && j.error.len() == 0 { j.error = "yt-dlp stopped (exit ${code})" }
     }
-    before != "${j.percent}.${j.item}.${j.of}.${j.saved}.${j.skipped}.${j.done}.${j.title}.${j.speed}"
+    before != "${j.percent}.${j.item}.${j.of}.${j.saved}.${j.skipped}.${j.done}.${j.title}.${j.speed}" || passed != known
 }
 
 /// What yt-dlp complained of, put so that the part that matters is not cut off.
@@ -173,6 +185,13 @@ pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.P
             let _ = delete_file(log)
         }
     }
+    out
+}
+
+/// What the library holds, for a download to be checked against: `[seconds, title, path]`.
+pub fn held_songs(lib: Library) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for t in lib.tracks { out.push(["${t.secs}", t.title.clone(), t.path.clone()]) }
     out
 }
 

@@ -791,3 +791,51 @@ test "songs already in the library are not fetched again" {
         let _ = delete_file("${music}/archive.txt")
     }
 }
+
+priv fn one_song(a: str, x: u64, b: str, y: u64) -> bool { same_song(song_name(a, x), song_name(b, y)) }
+
+test "another upload of a song you have is known by its name and length" {
+    // The three that were fetched twice.
+    assert one_song("Hawayein - Lyrical Video | Jab Harry Met Sejal | Shah Rukh Khan, Anushka", 291, "Hawayein (From \"Jab Harry Met Sejal\")", 290)
+    assert one_song("Sailor Song", 212, "31 - Sailor Song", 212)
+    assert one_song("Magale (From \"Baththa\")", 258, "Chellame magale song ｜ Baththa ｜ vijayasethupathi ｜ Sai abiyankar", 253)
+    // A name the uploader decorated.
+    assert one_song("“Subhanallah” Full Video Song | Yeh Jawaani Hai Deewani", 249, "Subhanallah (From \"Yeh Jawaani Hai Deewani\")", 251)
+    // Different songs.
+    assert !one_song("Toofan", 223, "Toofani", 223)
+    assert !one_song("Toofan", 223, "Toofan", 260)
+    assert !one_song("Sirf Tum", 200, "Tum Hi Ho", 200)
+    assert !one_song("Naal Naal Ve (From \"Baththa\")", 200, "Magale (From \"Baththa\")", 200)
+    assert !one_song("(Interlude)", 0, "(Interlude)", 0)
+}
+
+test "a playlist is sorted into what to fetch, what you have and what clashes" {
+    let log = ""
+    for line in [
+        "WAXL|aaaaaaaaaaa|Songs", "WAXN|aaaaaaaaaaa|200|u/a|On record|On record", "WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song",
+        "WAXN|ccccccccccc|300|u/c|Toofan|Toofan", "WAXN|ddddddddddd|180|u/d|New ｜ One|New | One", "WAXN|eeeeeeeeeee|181|u/e|New ｜ One again|New | One again",
+    ] {
+        log.push("${line}\n")
+    }
+    let have: Vec<Vec<str>> = [["212", "Sailor Song", "/m/Sailor Song.opus"], ["200", "Toofan", "/m/Toofan.opus"]]
+    let p = plan(log, have.clone(), "youtube aaaaaaaaaaa\n", ["Sailor Song", "Toofan"], true)
+    // The one you have, and the second upload of the new one.
+    assert p.had.len() == 2 && p.had[0].id == "bbbbbbbbbbb" && p.had[0].path == "/m/Sailor Song.opus"
+    assert p.had[1].id == "eeeeeeeeeee" && p.had[1].title == "New | One again"
+    // A longer "Toofan" is another song, and the name is taken.
+    assert p.clashes.len() == 1 && p.clashes[0].0 == "ccccccccccc" && p.clashes[0].1 == "u/c"
+    assert leave_out(["x1", "x2"]) == "id!='x1' & id!='x2'"
+    // A single link is fetched even if you have the song; only the name is protected.
+    let one = plan("WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song\n", have.clone(), "", ["Sailor Song"], false)
+    assert one.had.len() == 0 && one.clashes.len() == 1
+}
+
+test "songs passed over are read from the log and listed under the download" {
+    let j = Download { log: "x" }
+    assert j.read_log("WAXD\tbbbbbbbbbbb\tSailor | Song\t/m/Sailor Song.opus\n\nWAXEXIT 0\n")
+    assert j.had.len() == 1 && j.had[0].title == "Sailor | Song" && j.done
+    let a = App.open(test_dirs(), Config { music: "/music" })
+    a.downloads.push(move j)
+    let lines = a.download_lines()
+    assert lines.len() == 2 && lines[1].note == "you have it: Sailor | Song"
+}

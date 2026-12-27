@@ -516,11 +516,15 @@ priv fn paint_fetching(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, 
     let t = a.theme
     let cw = gfx.cell_w
     let ch = gfx.cell_h
-    let n = a.downloads.len()
-    let i = n
     let line = 0u64
-    while i > 0 && line < lines {
-        i -= 1
+    for entry in a.download_lines() {
+        if line >= lines { break }
+        let i = entry.at
+        if entry.note.len() > 0 {
+            let _ = put(mut g, r.x + 4, y + line, if r.w > 8 { r.w - 8 } else { 1 }, entry.note, plain(t.dim, t))
+            line += 1
+            continue
+        }
         let done = a.downloads[i].done
         let failed = a.downloads[i].error.len() > 0
         let of = a.downloads[i].of
@@ -614,7 +618,7 @@ priv fn paint_list_panel(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect
     }
 
     let foot = r.y + r.h - 2
-    let fetching: u64 = if a.view == V_YOUTUBE && a.downloads.len() > 0 { std.num.min(a.downloads.len(), 3) } else { 0 }
+    let fetching: u64 = if a.view == V_YOUTUBE && a.downloads.len() > 0 { std.num.min(a.download_lines().len(), 7) } else { 0 }
     // A line of air between the last row and the hints.
     let under: u64 = if roomy { fetching + 1 } else { fetching }
     let end = if foot > under { foot - under } else { foot }

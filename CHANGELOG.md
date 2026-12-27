@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 (2026-12-28)
+
+- Playlist downloads are saved in the music folder with everything else, not in a folder of their
+  own. The playlist file still lists them in order.
+- A playlist song that matches one of yours by name and length is not fetched again from another
+  upload. The downloads list names each one passed over.
+- A different song whose file name is taken is saved with the video's ID in its name.
+
 ## 0.1.1 (2026-12-27)
 
 - Lighter: in kitty, wax uses about half the CPU, and the ring around the record is no longer
