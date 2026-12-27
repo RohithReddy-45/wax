@@ -33,8 +33,8 @@ pub fn parse_config(text: str, home: str) -> Config {
         let tail: str = line[at + 1..line.len()].clone()
         let value: str = tail.trim().clone()
         match head.trim().clone() {
-            "music" => c.music = expand_home(value, home),
-            "playlists" => c.playlists = expand_home(value, home),
+            "music" => c.music = portable(expand_home(value, home)),
+            "playlists" => c.playlists = portable(expand_home(value, home)),
             "theme" => c.theme = theme_index(value),
             "art" => c.art = if value == "cover" { ART_COVER } else if value == "bars" { ART_BARS } else { ART_RECORD },
             "volume" => c.volume = std.num.min(num(value), 130),
@@ -118,7 +118,7 @@ pub fn load_config(d: Dirs, override_music: str) -> Config needs { std.sys.Fs } 
     let mpd = read_or_empty("${d.home}/.config/mpd/mpd.conf")
     if mpd.len() == 0 { mpd = read_or_empty("${d.home}/.mpdconf") }
     if override_music.len() > 0 {
-        c.music = expand_home(override_music, d.home)
+        c.music = portable(expand_home(override_music, d.home))
     }
     if c.music.len() == 0 {
         let from_mpd = expand_home(mpd_setting(mpd, "music_directory"), d.home)

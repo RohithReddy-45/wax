@@ -32,15 +32,8 @@ priv fn sample(pcm: Vec<u8>, i: u64) -> i64 {
 pub fn pcm_path(d: Dirs, key: str) -> str { "${d.run}/${key}.pcm" }
 pub fn pcm_log(d: Dirs) -> str { "${d.cache}/pcm.log" }
 
-/// Only one song's samples are kept; the rest are removed first.
-priv const DECODE: str = r#"
-rm -f "$3"/*.pcm "$3"/*.pcm.tmp 2>/dev/null
-ffmpeg -nostdin -v error -y -i "$1" -vn -ac 1 -ar 22050 -f s16le "$2.tmp" && mv "$2.tmp" "$2"
-"#
-
 pub fn decode(d: Dirs, key: str, source: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
-    let _ = delete_file(pcm_log(d))
-    launch_script(pcm_log(d), DECODE, [source.clone(), pcm_path(d, key), d.run.clone()])
+    launch_job(pcm_log(d), "decode", [source.clone(), pcm_path(d, key), d.run.clone()])
 }
 
 /// Loudness in slices, stretched over the whole height: most music lives in a narrow band, so

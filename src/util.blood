@@ -8,12 +8,15 @@ pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     if v.len() > 0 { v } else { fallback.clone() }
 }
 
-pub fn home_dir() -> str needs { std.sys.Env } { env_or("HOME", "/tmp") }
+pub fn home_dir() -> str needs { std.sys.Env } {
+    let home = env_or("HOME", "")
+    portable(if home.len() > 0 { home } else { env_or("USERPROFILE", "/tmp") })
+}
 
-/// `$var/wax`, or `~/fallback/wax` when the variable is unset.
-priv fn xdg(var: str, fallback: str) -> str needs { std.sys.Env } {
+/// `$var/wax` when the variable is set, else `fallback`.
+priv fn xdg_or(var: str, fallback: str) -> str needs { std.sys.Env } {
     let base = env_or(var, "")
-    if base.len() > 0 { "${base}/wax" } else { "${home_dir()}/${fallback}/wax" }
+    if base.len() > 0 { "${portable(base)}/wax" } else { fallback.clone() }
 }
 
 /// Everything that is read and written, resolved once at start.
@@ -27,14 +30,26 @@ pub struct Dirs {
 }
 
 pub fn find_dirs() -> Dirs needs { std.sys.Env } {
-    let run = env_or("XDG_RUNTIME_DIR", "")
-    let user = env_or("USER", "user")
+    let home = home_dir()
+    let user = env_or("USER", env_or("USERNAME", "user"))
+    if on_windows() {
+        let local = portable(env_or("LOCALAPPDATA", "${home}/AppData/Local"))
+        let roaming = portable(env_or("APPDATA", "${home}/AppData/Roaming"))
+        let temp = portable(env_or("TEMP", "${local}/Temp"))
+        return Dirs {
+            home,
+            cache: xdg_or("XDG_CACHE_HOME", "${local}/wax/cache"),
+            config: xdg_or("XDG_CONFIG_HOME", "${roaming}/wax"),
+            data: xdg_or("XDG_DATA_HOME", "${local}/wax/data"),
+            run: xdg_or("XDG_RUNTIME_DIR", "${temp}/wax-${user}"),
+        }
+    }
     Dirs {
-        home: home_dir(),
-        cache: xdg("XDG_CACHE_HOME", ".cache"),
-        config: xdg("XDG_CONFIG_HOME", ".config"),
-        data: xdg("XDG_DATA_HOME", ".local/share"),
-        run: if run.len() > 0 { "${run}/wax" } else { "/tmp/wax-${user}" },
+        home,
+        cache: xdg_or("XDG_CACHE_HOME", "${home}/.cache/wax"),
+        config: xdg_or("XDG_CONFIG_HOME", "${home}/.config/wax"),
+        data: xdg_or("XDG_DATA_HOME", "${home}/.local/share/wax"),
+        run: xdg_or("XDG_RUNTIME_DIR", "/tmp/wax-${user}"),
     }
 }
 
@@ -61,7 +76,7 @@ pub fn expand_home(path: str, home: str) -> str {
 
 pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
-pub fn read_or_empty(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+pub fn read_or_empty(path: str) -> str needs { std.sys.Fs } { read_any(path) }
 
 pub fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     try {
@@ -83,11 +98,6 @@ pub fn delete_file(path: str) -> bool needs { std.sys.Fs } {
 
 // ---------------------------------------------------------------- processes
 
-/// Appends a line giving the exit status once the command ends.
-priv const WRAP: str = r#""$@"; s=$?; echo; echo "WAXEXIT $s""#
-/// Starts the command in its own session, so it outlives us and can be stopped as a group.
-priv const LAUNCH: str = r#"log=$1; wrap=$2; shift 2; setsid sh -c "$wrap" sh "$@" </dev/null >"$log" 2>&1 & echo $!"#
-
 /// Runs `argv` to completion and returns its standard output ("" if it could not start).
 pub fn run_text(argv: Vec<str>) -> str needs { std.sys.Process } {
     if argv.len() == 0 { return "" }
@@ -98,26 +108,6 @@ pub fn run_text(argv: Vec<str>) -> str needs { std.sys.Process } {
         out.stdout.clone()
     } catch {
         std.sys.IoError { .. } => ""
-    }
-}
-
-/// Starts `argv` in the background with its output in `log`; returns its process group, or 0.
-pub fn launch(log: str, argv: Vec<str>) -> u64 needs { std.sys.Process } {
-    let all: Vec<str> = ["sh", "-c", LAUNCH, "sh", log.clone(), WRAP]
-    for a in argv { all.push(a.clone()) }
-    num(run_text(all).trim())
-}
-
-/// `script` under `sh`, with `args` as `$1`, `$2`, ... (never pasted into the script).
-pub fn launch_script(log: str, script: str, args: Vec<str>) -> u64 needs { std.sys.Process } {
-    let all: Vec<str> = ["sh", "-c", script.clone(), "sh"]
-    for a in args { all.push(a.clone()) }
-    launch(log, all)
-}
-
-pub fn stop_group(pid: u64) needs { std.sys.Process } {
-    if pid > 1 {
-        let _ = run_text(["sh", "-c", r#"kill -TERM -- "-$1" 2>/dev/null"#, "sh", "${pid}"])
     }
 }
 

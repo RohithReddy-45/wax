@@ -105,7 +105,7 @@ pub fn on_paste(mut a: App, text: str) {
     a.enter_text(line)
 }
 
-priv fn typing_key(mut a: App, code: u32, ctrl: bool) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+priv fn typing_key(mut a: App, code: u32, ctrl: bool) needs { std.sys.Fs, std.sys.Process, std.os.Libc, PipeSys } {
     if code == terminal.KEY_ESCAPE {
         a.cancel_typing()
     } else if code == terminal.KEY_ENTER {
@@ -136,7 +136,8 @@ priv fn is_special(code: u32) -> bool {
 
 /// One key press. `code` is what the key types, or a `terminal.KEY_*` value.
 pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc,
+    std.sys.Env,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc, PipeSys,
 } {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     // Keys may arrive faster than frames: act on the list as it is now.
@@ -290,7 +291,7 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
 }
 
 priv fn App.click(mut a: App, h: Hot, col: u64) needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc, PipeSys,
 } {
     let kind = h.kind
     if kind == HOT_TAB {
@@ -335,7 +336,7 @@ priv fn App.click(mut a: App, h: Hot, col: u64) needs {
 }
 
 pub fn on_mouse(mut a: App, kind: u8, button: u8, col: u64, row: u64) needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc, PipeSys,
 } {
     if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
         let down = kind == terminal.MOUSE_SCROLL_DOWN

@@ -22,29 +22,6 @@ pub fn Cover.pixel(c: Cover, x: u64, y: u64) -> u32 {
     (c.rgb[i].to_u32() << 16u32) | (c.rgb[i + 1].to_u32() << 8u32) | c.rgb[i + 2].to_u32()
 }
 
-priv const COVER: str = r#"
-in=$1; out=$2; png=$3; vid=$4; dir=$5; thumbs=$6
-tmp="$png.tmp.png"
-mk() {
-    ffmpeg -nostdin -v error -y -i "$1" -map 0:v:0 -frames:v 1 -vf 'crop=min(iw\,ih):min(iw\,ih),scale=512:512' "$tmp" 2>/dev/null && mv "$tmp" "$png"
-}
-if [ ! -s "$png" ] && [ -n "$in" ]; then mk "$in"; fi
-if [ ! -s "$png" ] && [ -n "$dir" ]; then
-    for name in cover folder front; do
-        for ext in jpg jpeg png webp; do
-            [ -s "$png" ] || { [ -f "$dir/$name.$ext" ] && mk "$dir/$name.$ext"; }
-        done
-    done
-fi
-if [ ! -s "$png" ] && [ -n "$vid" ]; then
-    t="$thumbs/$vid.jpg"
-    [ -s "$t" ] || curl -sfL --max-time 10 -o "$t" "https://i.ytimg.com/vi/$vid/maxresdefault.jpg" ||
-        curl -sfL --max-time 10 -o "$t" "https://i.ytimg.com/vi/$vid/mqdefault.jpg"
-    [ -s "$t" ] && mk "$t"
-fi
-[ -s "$png" ] && ffmpeg -nostdin -v error -y -i "$png" -vf scale=512:512 -f rawvideo -pix_fmt rgb24 "$out.tmp" && mv "$out.tmp" "$out"
-"#
-
 pub fn art_rgb(d: Dirs, key: str) -> str { "${d.cache}/art/${key}.rgb512" }
 pub fn art_png(d: Dirs, key: str) -> str { "${d.cache}/art/${key}.png" }
 pub fn art_log(d: Dirs) -> str { "${d.cache}/art.log" }
@@ -56,8 +33,7 @@ pub fn make_cover(d: Dirs, key: str, source: str, url: str, root: str) -> u64 ne
     // A cover in the music folder itself would be shared by every loose file in it.
     let dir = if folder == root { "" } else { folder }
     let link = if url.len() > 0 { url.clone() } else { source.clone() }
-    let _ = delete_file(art_log(d))
-    launch_script(art_log(d), COVER, [file, art_rgb(d, key), art_png(d, key), video_id(link), dir, "${d.cache}/thumbs"])
+    launch_job(art_log(d), "cover", [file, art_rgb(d, key), art_png(d, key), video_id(link), dir, "${d.cache}/thumbs"])
 }
 
 /// A quarter-size copy, each pixel the average of sixteen.

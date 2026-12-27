@@ -1,0 +1,35 @@
+/// mpv listens on a named pipe on Windows, where there is a socket elsewhere.
+namespace wax
+
+pub extern service PipeSys {
+    @target(os: "windows")
+    fn open_pipe(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    @target(os: "windows")
+    fn peek_pipe(handle: u64, buffer: u64, size: u32, read: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe";
+    @target(os: "windows")
+    fn read_pipe(handle: u64, @ptr mut into: [u8], len: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
+    @target(os: "windows")
+    fn write_pipe(handle: u64, @ptr from: [u8], len: u32, mut wrote: u32, overlapped: u64) -> i32 = "WriteFile";
+    @target(os: "windows")
+    fn close_pipe(handle: u64) -> i32 = "CloseHandle";
+}
+
+/// What `CreateFileW` answers when it cannot open.
+pub const NO_HANDLE: u64 = 0xffffffffffffffff
+
+/// `s` as the NUL-terminated UTF-16 that Windows calls want.
+pub fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        let v = c.to_u64()
+        if v >= 0x10000 {
+            let rest = v - 0x10000
+            out.push((0xD800 + (rest >> 10)).to_u16())
+            out.push((0xDC00 + (rest & 0x3ff)).to_u16())
+        } else {
+            out.push(v.to_u16())
+        }
+    }
+    out.push(0)
+    out
+}

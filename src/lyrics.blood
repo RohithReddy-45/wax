@@ -80,21 +80,13 @@ pub fn find_lyrics(d: Dirs, key: str, source: str) -> Lyrics needs { std.sys.Fs 
     found
 }
 
-priv const FETCH: str = r#"
-out=$1; title=$2; artist=$3; dur=$4
-ua='wax/0.1 (terminal music player)'
-curl -sf --max-time 10 -A "$ua" -G https://lrclib.net/api/get --data-urlencode "track_name=$title" --data-urlencode "artist_name=$artist" --data-urlencode "duration=$dur" -o "$out" ||
-    curl -sf --max-time 10 -A "$ua" -G https://lrclib.net/api/search --data-urlencode "track_name=$title" -o "$out"
-"#
-
 pub fn fetch_log(d: Dirs) -> str { "${d.cache}/lyrics.log" }
 priv fn fetch_out(d: Dirs) -> str { "${d.cache}/lyrics/found.json" }
 
 /// Asks lrclib.net, sending only the title, the lead artist and the length.
 pub fn fetch_lyrics(d: Dirs, title: str, artist: str, secs: u64) -> u64 needs { std.sys.Fs, std.sys.Process } {
-    let _ = delete_file(fetch_log(d))
     let _ = delete_file(fetch_out(d))
-    launch_script(fetch_log(d), FETCH, [fetch_out(d), title.clone(), lead_artist(artist), "${secs}"])
+    launch_job(fetch_log(d), "lyrics", [fetch_out(d), title.clone(), lead_artist(artist), "${secs}"])
 }
 
 priv fn text_of(v: std.json.Value, key: str) -> str {

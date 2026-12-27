@@ -52,13 +52,10 @@ pub fn link_kind(s: str) -> Link {
     }
 }
 
-priv const SEARCH: str = r#"yt-dlp --flat-playlist --no-warnings --print 'WAXS|%(id)s|%(duration|0)s|%(uploader,channel|)s|%(title)s' -- "ytsearch20:$1""#
-
 pub fn search_log(d: Dirs) -> str { "${d.cache}/search.log" }
 
 pub fn search(d: Dirs, words: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
-    let _ = delete_file(search_log(d))
-    launch_script(search_log(d), SEARCH, [words.clone()])
+    launch_job(search_log(d), "search", [words.clone()])
 }
 
 pub fn parse_hits(log: str) -> Vec<Hit> {
@@ -78,25 +75,6 @@ pub fn parse_hits(log: str) -> Vec<Hit> {
     out
 }
 
-priv const DOWNLOAD: str = r#"
-whole=$1; music=$2; archive=$3; thumbs=$4; url=$5; shift 5
-list=--no-playlist; folder=
-# A whole playlist gets a folder of its own. (yt-dlp rewrites a "/" that comes from a field.)
-[ "$whole" = 1 ] && list=--yes-playlist folder='%(playlist_title)s/'
-yt-dlp $list --flat-playlist --no-warnings --print 'WAXL|%(id)s|%(playlist_title|)s' "$@" -- "$url"
-embed=; python3 -c 'import mutagen' 2>/dev/null && embed=--embed-thumbnail
-yt-dlp $list --newline --no-colors --progress --no-quiet --no-simulate --ignore-errors \
-    -f bestaudio/best -x --embed-metadata $embed --write-thumbnail --convert-thumbnails jpg \
-    --download-archive "$archive" \
-    -o "$music/$folder%(title)s.%(ext)s" \
-    -o "thumbnail:$thumbs/%(id)s.%(ext)s" \
-    -o "pl_thumbnail:$thumbs/%(id)s.%(ext)s" \
-    --progress-template 'download:WAXP|%(progress._percent_str)s|%(progress._speed_str)s' \
-    --print 'before_dl:WAXT|%(playlist_index|0)s|%(n_entries|0)s|%(title)s' \
-    --print 'after_move:WAXF|%(filepath)s' \
-    "$@" -- "$url"
-"#
-
 pub fn jobs_dir(d: Dirs) -> str { "${d.cache}/jobs" }
 
 /// Starts a download; `extra` comes from the settings file.
@@ -108,7 +86,7 @@ pub fn start_download(
         if whole { "1" } else { "0" }, music.clone(), "${music}/archive.txt", "${d.cache}/thumbs", url.clone(),
     ]
     for a in extra { args.push(a.clone()) }
-    let pid = launch_script(log, DOWNLOAD, args)
+    let pid = launch_job(log, "download", args)
     let _ = write_file("${jobs_dir(d)}/${stamp}.job", "${pid}\n${url}\n${title}\n")
     Download { log, pid, url: url.clone(), title: title.clone() }
 }
@@ -169,7 +147,7 @@ pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.P
     for e in entries {
         if !e.name.ends_with(".job") { continue }
         let job = "${jobs_dir(d)}/${e.name}"
-        let text = read_or_empty(job)
+        let text = read_any(job)
         let f = text.split("\n")
         let log = with_ext(job, "log")
         let pid = if f.len() >= 3 { num(f[0]) } else { 0 }

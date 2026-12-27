@@ -416,7 +416,7 @@ pub fn App.songs_of(a: App, i: u64) -> Vec<str> {
 }
 
 /// Plays a song now, using the queue entry it already has if there is one.
-pub fn App.play_path(mut a: App, path: str) needs { std.os.Libc } {
+pub fn App.play_path(mut a: App, path: str) needs { std.os.Libc, PipeSys } {
     for i in 0..a.player.queue.len() {
         if a.player.queue[i].path == path {
             a.player.play(i)
@@ -427,8 +427,8 @@ pub fn App.play_path(mut a: App, path: str) needs { std.os.Libc } {
 }
 
 /// Connects to the player. A new one gets the saved queue back, paused where it was.
-pub fn App.ensure_player(mut a: App) -> bool needs { std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc } {
-    if a.player.fd >= 0 { return true }
+pub fn App.ensure_player(mut a: App) -> bool needs { std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, PipeSys } {
+    if a.player.connected() { return true }
     if a.player.connect(socket_path(a.dirs)) {
         listen(mut a.player, 5)
         return true
@@ -445,7 +445,7 @@ pub fn App.ensure_player(mut a: App) -> bool needs { std.sys.Unix, std.sys.Proce
 
 /// Enter: play it, open it, or fetch it.
 pub fn App.choose(mut a: App) needs {
-    std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc,
+    std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, PipeSys,
 } {
     if a.picking {
         a.pick_done()
@@ -478,7 +478,7 @@ pub fn App.choose(mut a: App) needs {
 }
 
 /// `a`: onto the end of the queue.
-pub fn App.queue_selected(mut a: App) needs { std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+pub fn App.queue_selected(mut a: App) needs { std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, PipeSys } {
     if a.view == V_QUEUE { return }
     let .Some(i) = a.selected() else { return }
     if !a.ensure_player() { return }
@@ -490,7 +490,7 @@ pub fn App.queue_selected(mut a: App) needs { std.sys.Unix, std.sys.Process, std
 }
 
 /// `d`: out of the queue or a playlist at once; anything that leaves the disk is asked about.
-pub fn App.delete_selected(mut a: App) needs { std.sys.Fs, std.os.Libc } {
+pub fn App.delete_selected(mut a: App) needs { std.sys.Fs, std.os.Libc, PipeSys } {
     if a.view == V_YOUTUBE {
         for j in a.downloads {
             if !j.done {
@@ -529,7 +529,7 @@ priv fn App.drop_from_list(mut a: App, at: u64) needs { std.sys.Fs } {
 }
 
 /// `J`/`K`: reorder the queue or a playlist.
-pub fn App.shift_selected(mut a: App, down: bool) needs { std.sys.Fs, std.os.Libc } {
+pub fn App.shift_selected(mut a: App, down: bool) needs { std.sys.Fs, std.os.Libc, PipeSys } {
     if a.filter.len() > 0 { return }
     let .Some(i) = a.selected() else { return }
     let n = a.rows[i].n
@@ -604,7 +604,7 @@ pub fn App.reload_lists(mut a: App) needs { std.sys.Fs } {
 }
 
 /// Enter in a text box.
-pub fn App.submit(mut a: App) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+pub fn App.submit(mut a: App) needs { std.sys.Fs, std.sys.Process, std.os.Libc, PipeSys } {
     let text: str = a.input.trim().clone()
     let typing = a.typing
     a.typing = TYPE_NONE
@@ -664,7 +664,7 @@ pub fn App.download(mut a: App, url: str, whole: bool, title: str) needs { std.s
 }
 
 /// The answer to a yes-or-no question.
-pub fn App.answer(mut a: App, yes: bool) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+pub fn App.answer(mut a: App, yes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, PipeSys } {
     let kind = a.ask.kind
     let path = a.ask.path.clone()
     a.ask = Ask {}
@@ -682,7 +682,7 @@ pub fn App.answer(mut a: App, yes: bool) needs { std.sys.Fs, std.sys.Process, st
     } else if kind == ASK_CANCEL {
         for i in 0..a.downloads.len() {
             if !a.downloads[i].done {
-                stop_group(a.downloads[i].pid)
+                stop_tree(a.downloads[i].pid)
                 a.downloads[i].done = true
                 a.downloads[i].collected = true
                 a.downloads[i].error = "stopped"
@@ -695,10 +695,9 @@ pub fn App.answer(mut a: App, yes: bool) needs { std.sys.Fs, std.sys.Process, st
     }
 }
 
-priv fn App.trash(mut a: App, path: str) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+priv fn App.trash(mut a: App, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, PipeSys } {
     let id = if a.lib.index_of(path) is .Some(i) { video_id(a.lib.tracks[i].url) } else { "" }
-    let _ = run_text(["gio", "trash", "--", path.clone()])
-    if exists(path) {
+    if !trash_file(path, a.dirs.home) {
         a.say("could not move it to the trash, so nothing was deleted")
         return
     }

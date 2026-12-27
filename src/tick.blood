@@ -49,7 +49,7 @@ priv fn App.make_list(mut a: App, name: str, ids: Vec<str>) needs { std.sys.Fs }
     }
 }
 
-priv fn App.poll_jobs(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+priv fn App.poll_jobs(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc, PipeSys } {
     let changed = false
     if a.art_job != 0 && done(art_log(a.dirs)) {
         a.art_job = 0
@@ -133,7 +133,7 @@ priv fn App.poll_jobs(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process, s
 }
 
 /// Takes in whatever happened since the last turn of the loop.
-pub fn App.tick(mut a: App, now: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+pub fn App.tick(mut a: App, now: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc, PipeSys } {
     a.now = now
     let changed = a.player.pump()
     if a.player.fault.len() > 0 {

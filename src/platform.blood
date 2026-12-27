@@ -1,0 +1,114 @@
+/// What differs between Linux, macOS and Windows: folders, programs, the trash and processes.
+namespace wax
+
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// Paths are kept with forward slashes everywhere; Windows accepts them.
+pub fn portable(path: str) -> str {
+    if on_windows() { path.replace("\\", "/") } else { path.clone() }
+}
+
+/// The full path of `name` on the search path, or "".
+pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    // Windows spells it `Path`.
+    let paths = std.sys.Env.var("PATH") ?? std.sys.Env.var("Path") ?? ""
+    let split = if on_windows() { ";" } else { ":" }
+    for dir in paths.split(split) {
+        if dir.len() == 0 { continue }
+        let base = "${portable(dir)}/${name}"
+        if on_windows() {
+            if exists("${base}.exe") { return "${base}.exe" }
+            if exists("${base}.cmd") { return "${base}.cmd" }
+        } else if exists(base) {
+            return base
+        }
+    }
+    ""
+}
+
+/// Runs a program to its end with our own output and returns its exit status.
+pub fn run_through(argv: Vec<str>) -> u64 needs { std.sys.Process } {
+    if argv.len() == 0 { return 127 }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    exit_code(cmd)
+}
+
+/// Runs a program quietly and returns its exit status (127 when it cannot start).
+pub fn run_code(argv: Vec<str>) -> u64 needs { std.sys.Process } {
+    if argv.len() == 0 { return 127 }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    exit_code(cmd)
+}
+
+priv fn exit_code(cmd: std.sys.Command) -> u64 needs { std.sys.Process } {
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        match out.status {
+            .Code { code } => code.to_u64(),
+            .Signal { number } => 128 + number.to_u64(),
+            .Unknown => 1,
+        }
+    } catch {
+        std.sys.IoError { .. } => 127,
+    }
+}
+
+/// Ends a process and everything it started.
+pub fn stop_tree(pid: u64) needs { std.sys.Process } {
+    if pid <= 1 { return }
+    if on_windows() {
+        let _ = run_code(["taskkill", "/T", "/F", "/PID", "${pid}"])
+    } else {
+        // It leads its own group, so the group goes with it.
+        let _ = run_code(["kill", "-TERM", "--", "-${pid}"])
+    }
+}
+
+/// Moves a file somewhere it can be restored from. True once it is gone from where it was.
+pub fn trash_file(path: str, home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if on_windows() {
+        // The name travels in the environment, so nothing in it is ever read as script.
+        let script = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($$env:WAX_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        let cmd = std.sys.command("powershell")
+        for part in ["-NoProfile", "-NonInteractive", "-Command", script.clone()] { std.sys.arg(mut cmd, part) }
+        let vars: Vec<str> = []
+        for pair in std.sys.Env.vars() { vars.push("${pair.0}=${pair.1}") }
+        let windows_path = path.replace("/", "\\")
+        vars.push("WAX_PATH=${windows_path}")
+        cmd.env = .Some(move vars)
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let _ = exit_code(cmd)
+    } else if on_mac() {
+        if run_code(["/usr/bin/trash", path.clone()]) != 0 {
+            let _ = run_code(["mv", "-n", "--", path.clone(), "${home}/.Trash/"])
+        }
+    } else {
+        let _ = run_code(["gio", "trash", "--", path.clone()])
+    }
+    !exists(path)
+}
+
+/// A file's text, whatever it holds: bytes that are not UTF-8 become `?`, and Windows line
+/// endings become plain ones.
+pub fn read_any(path: str) -> str needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return "" }
+    let text: str = try {
+        std.text.from_utf8_slice(bytes.view_of())?
+    } catch {
+        std.Malformed { .. } => {
+            let plain = std.bytes.Bytes.with_capacity(bytes.len())
+            for b in bytes { plain.push_byte(if b < 128 { b } else { '?' }) }
+            let cleaned: str = try { std.text.from_utf8_slice(plain.view_of())? } catch { std.Malformed { .. } => "" }
+            cleaned
+        }
+    }
+    if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text }
+}

@@ -2,7 +2,9 @@ Package {
     name: "wax"
     version: "0.1.0"
     entry: "wax.main"
-    ffi: Ffi { symbols: [] }
+    ffi: Ffi {
+        symbols: ["CreateFileW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle"]
+    }
     deps: [
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }

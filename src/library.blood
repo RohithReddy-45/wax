@@ -137,7 +137,7 @@ priv fn walk(dir: str, depth: u64, mut out: Vec<Found>) needs { std.sys.Fs } {
             continue
         }
         // A link's own size and kind say nothing about the file behind it.
-        let real: str = if e.kind is .File { path.clone() } else { std.sys.Fs.resolve(path) ?? path.clone() }
+        let real: str = if e.kind is .File { path.clone() } else { portable(std.sys.Fs.resolve(path) ?? path.clone()) }
         let st = try { std.sys.Fs.stat(real)? } catch { std.sys.IoError { .. } => continue }
         if st.kind is .Dir {
             walk(path, depth + 1, mut out)
@@ -204,27 +204,20 @@ pub fn Library.save(l: Library, d: Dirs) needs { std.sys.Fs } {
     let _ = write_file("${d.cache}/library.tsv", out)
 }
 
-/// Reads tags, eight files at a time. The list is NUL-separated pairs of output and input.
-priv const PROBE: str = r#"xargs -0 -n 2 -P 8 sh -c 'ffprobe -v error -show_entries format=duration:format_tags:stream_tags -of json "$2" >"$1.tmp" 2>/dev/null; mv "$1.tmp" "$1"' sh <"$1""#
-
 pub fn probe_log(d: Dirs) -> str { "${d.cache}/probe.log" }
 
 /// Starts reading the tags of the unread files.
 pub fn Library.probe(l: Library, d: Dirs) -> u64 needs { std.sys.Fs, std.sys.Process } {
     if l.unread.len() == 0 { return 0 }
-    let list: Vec<u8> = []
+    let groups: Vec<Vec<str>> = []
     for i in 0..l.unread.len() {
-        for part in ["${d.cache}/probe/${i}.json", l.tracks[l.unread[i]].path.clone()] {
-            let bytes: [u8] = part
-            for b in bytes { list.push(b) }
-            list.push(0)
-        }
-        let _ = delete_file("${d.cache}/probe/${i}.json")
+        let out = "${d.cache}/probe/${i}.json"
+        let _ = delete_file(out)
+        groups.push([out.clone(), l.tracks[l.unread[i]].path.clone()])
     }
     let path = "${d.cache}/probe.list"
-    try { std.sys.Fs.write(path, list)? } catch { std.sys.IoError { .. } => return 0 }
-    let _ = delete_file(probe_log(d))
-    launch_script(probe_log(d), PROBE, [path.clone()])
+    if !write_list(path, groups) { return 0 }
+    launch_job(probe_log(d), "probe", [path.clone()])
 }
 
 priv fn tags_from(mut t: Track, object: std.json.Value) {

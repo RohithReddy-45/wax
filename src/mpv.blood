@@ -11,6 +11,8 @@ pub struct Song {
 pub struct Player {
     /// The socket, or -1 when there is no player.
     fd: i32 = -1
+    /// Windows: the named pipe's handle, or 0.
+    pipe: u64 = 0
     pending: Vec<u8> = []
     queue: Vec<Song> = []
     /// The queue position being played, when `has_current`.
@@ -35,7 +37,12 @@ pub struct Player {
     fault: str = ""
 }
 
-pub fn socket_path(d: Dirs) -> str { "${d.run}/mpv.sock" }
+/// Where the player listens: a socket, or on Windows a pipe named after our own folder.
+pub fn socket_path(d: Dirs) -> str {
+    if on_windows() { "\\\\.\\pipe\\wax-${hash_name(d.run)}" } else { "${d.run}/mpv.sock" }
+}
+
+pub fn Player.connected(p: Player) -> bool { p.fd >= 0 || p.pipe != 0 }
 
 /// JSON text for `s`, quotes included.
 pub fn quoted(s: str) -> str {
@@ -65,9 +72,19 @@ pub fn command_line(parts: Vec<str>) -> str {
     "{\"command\":[${std.text.join(parts, ",")}]}\n"
 }
 
-pub fn Player.send(mut p: Player, line: str) needs { std.os.Libc } {
-    if p.fd < 0 { return }
+pub fn Player.send(mut p: Player, line: str) needs { std.os.Libc, PipeSys } {
     let bytes: [u8] = line
+    if std.os.target() is .Windows {
+        if p.pipe == 0 { return }
+        let sent = 0u64
+        while sent < bytes.len() {
+            let wrote: u32 = 0
+            if PipeSys.write_pipe(p.pipe, bytes[sent..bytes.len()], (bytes.len() - sent).to_u32(), mut wrote, 0) == 0 || wrote == 0 { break }
+            sent += wrote.to_u64()
+        }
+        return
+    }
+    if p.fd < 0 { return }
     let sent = 0u64
     let tries = 0u64
     // Commands are a few hundred bytes and the socket holds far more, so a full socket means
@@ -78,15 +95,20 @@ pub fn Player.send(mut p: Player, line: str) needs { std.os.Libc } {
     }
 }
 
-pub fn Player.command(mut p: Player, parts: Vec<str>) needs { std.os.Libc } {
+pub fn Player.command(mut p: Player, parts: Vec<str>) needs { std.os.Libc, PipeSys } {
     p.send(command_line(parts))
 }
 
-pub fn Player.set(mut p: Player, name: str, json: str) needs { std.os.Libc } {
+pub fn Player.set(mut p: Player, name: str, json: str) needs { std.os.Libc, PipeSys } {
     p.command([quoted("set_property"), quoted(name), json.clone()])
 }
 
-pub fn Player.close(mut p: Player) needs { std.os.Libc } {
+pub fn Player.close(mut p: Player) needs { std.os.Libc, PipeSys } {
+    if std.os.target() is .Windows {
+        if p.pipe != 0 { let _ = PipeSys.close_pipe(p.pipe) }
+        p.pipe = 0
+        return
+    }
     if p.fd >= 0 {
         let _ = try std.os.close(std.os.from_raw(p.fd))
         p.fd = -1
@@ -94,13 +116,20 @@ pub fn Player.close(mut p: Player) needs { std.os.Libc } {
 }
 
 /// Connects to a running player and asks it to report what it is doing.
-pub fn Player.connect(mut p: Player, sock: str) -> bool needs { std.sys.Unix, std.os.Libc } {
-    try {
-        let fd = std.sys.Unix.connect(sock)?
-        let _ = try std.os.set_nonblocking(fd)
-        p.fd = std.os.into_raw(move fd)
-    } catch {
-        std.sys.IoError { .. } => { return false }
+pub fn Player.connect(mut p: Player, sock: str) -> bool needs { std.sys.Unix, std.os.Libc, PipeSys } {
+    if std.os.target() is .Windows {
+        // Read and write, on a pipe that must already exist.
+        let handle = PipeSys.open_pipe(wide(sock).view_of(), 0xC0000000, 0, 0, 3, 0, 0)
+        if handle == NO_HANDLE || handle == 0 { return false }
+        p.pipe = handle
+    } else {
+        try {
+            let fd = std.sys.Unix.connect(sock)?
+            let _ = try std.os.set_nonblocking(fd)
+            p.fd = std.os.into_raw(move fd)
+        } catch {
+            std.sys.IoError { .. } => { return false }
+        }
     }
     p.pending = []
     let names = [
@@ -203,20 +232,41 @@ pub fn Player.apply(mut p: Player, line: str) -> bool {
     true
 }
 
-/// Reads whatever mpv has said since the last look. Drops the connection if it has gone.
-pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc } {
-    if p.fd < 0 { return false }
-    let changed = false
+/// What is waiting on the Windows pipe, added to `pending`. False once the player has gone.
+priv fn Player.fill_from_pipe(mut p: Player) -> bool needs { PipeSys } {
     let chunk: [u8; 16384] = [0; 16384]
-    let gone = false
+    for _round in 0..64u64 {
+        let waiting: u32 = 0
+        if PipeSys.peek_pipe(p.pipe, 0, 0, 0, mut waiting, 0) == 0 { return false }
+        if waiting == 0 { break }
+        let got: u32 = 0
+        let want = std.num.min(waiting, 16384u32)
+        if PipeSys.read_pipe(p.pipe, mut chunk, want, mut got, 0) == 0 { return false }
+        for i in 0..got.to_u64() { p.pending.push(chunk[i]) }
+        if got == 0 { break }
+    }
+    true
+}
+
+/// The same for the socket.
+priv fn Player.fill_from_socket(mut p: Player) -> bool needs { std.os.Libc, PipeSys } {
+    let chunk: [u8; 16384] = [0; 16384]
     // Bounded, so a chatty player cannot starve the screen.
     for _round in 0..64u64 {
         let failed: i32 = 0
         let n: i64 = try { std.os.Libc.read(p.fd, mut chunk)? } catch { std.os.Errno { code, .. } => { failed = code; -1 } }
-        if n == 0 || (n < 0 && failed != std.os.EAGAIN && failed != std.os.EINTR) { gone = true }
+        if n == 0 || (n < 0 && failed != std.os.EAGAIN && failed != std.os.EINTR) { return false }
         if n <= 0 { break }
         for i in 0..n.to_u64() { p.pending.push(chunk[i]) }
     }
+    true
+}
+
+/// Reads whatever mpv has said since the last look. Drops the connection if it has gone.
+pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc, PipeSys } {
+    if !p.connected() { return false }
+    let changed = false
+    let gone: bool = if std.os.target() is .Windows { !p.fill_from_pipe() } else { !p.fill_from_socket() }
     let start = 0u64
     let lines: Vec<str> = []
     for i in 0..p.pending.len() {
@@ -246,7 +296,7 @@ pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc } {
 }
 
 /// Starts a player. `extra` comes from the settings file.
-pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Process } {
+pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
     let argv: Vec<str> = [
         "mpv", "--idle=yes", "--no-video", "--no-terminal", "--force-window=no", "--audio-display=no",
         "--gapless-audio=yes", "--replaygain=track", "--keep-open=no", "--ytdl-format=bestaudio/best",
@@ -259,13 +309,13 @@ pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Process 
 
 /// Connects, starting a player first if none is running.
 pub fn Player.ensure(mut p: Player, d: Dirs, volume: u64, extra: Vec<str>) -> bool needs {
-    std.sys.Unix, std.sys.Process, std.sys.Clock, std.os.Libc,
+    std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, PipeSys,
 } {
-    if p.fd >= 0 { return true }
+    if p.connected() { return true }
     let sock = socket_path(d)
     if p.connect(sock) { return true }
     start_mpv(d, volume, extra)
-    for _i in 0..150u64 {
+    for _i in 0..300u64 {
         std.time.sleep(std.time.millis(20))
         if p.connect(sock) { return true }
     }
@@ -274,7 +324,7 @@ pub fn Player.ensure(mut p: Player, d: Dirs, volume: u64, extra: Vec<str>) -> bo
 
 // ---------------------------------------------------------------- what the keys do
 
-pub fn Player.add(mut p: Player, path: str, play_now: bool) needs { std.os.Libc } {
+pub fn Player.add(mut p: Player, path: str, play_now: bool) needs { std.os.Libc, PipeSys } {
     let at = p.queue.len()
     p.command([quoted("loadfile"), quoted(path), quoted(if play_now { "append" } else { "append-play" })])
     if play_now {
@@ -282,12 +332,12 @@ pub fn Player.add(mut p: Player, path: str, play_now: bool) needs { std.os.Libc 
     }
 }
 
-pub fn Player.play(mut p: Player, at: u64) needs { std.os.Libc } {
+pub fn Player.play(mut p: Player, at: u64) needs { std.os.Libc, PipeSys } {
     p.command([quoted("playlist-play-index"), "${at}"])
     p.set("pause", "false")
 }
 
-pub fn Player.toggle(mut p: Player) needs { std.os.Libc } {
+pub fn Player.toggle(mut p: Player) needs { std.os.Libc, PipeSys } {
     if !p.has_current && p.queue.len() > 0 {
         p.play(0)
     } else {
@@ -295,12 +345,12 @@ pub fn Player.toggle(mut p: Player) needs { std.os.Libc } {
     }
 }
 
-pub fn Player.next(mut p: Player) needs { std.os.Libc } {
+pub fn Player.next(mut p: Player) needs { std.os.Libc, PipeSys } {
     p.command([quoted("playlist-next"), quoted("weak")])
 }
 
 /// Back to the start of this song, or to the one before if it has only just begun.
-pub fn Player.previous(mut p: Player) needs { std.os.Libc } {
+pub fn Player.previous(mut p: Player) needs { std.os.Libc, PipeSys } {
     if p.pos > 3.0 || (p.index == 0 && !p.loop_all) {
         p.seek_to(0.0)
     } else {
@@ -308,28 +358,28 @@ pub fn Player.previous(mut p: Player) needs { std.os.Libc } {
     }
 }
 
-pub fn Player.seek(mut p: Player, by: i64) needs { std.os.Libc } {
+pub fn Player.seek(mut p: Player, by: i64) needs { std.os.Libc, PipeSys } {
     if !p.has_current { return }
     p.command([quoted("seek"), "${by}", quoted("relative+exact")])
 }
 
-pub fn Player.seek_to(mut p: Player, at: f64) needs { std.os.Libc } {
+pub fn Player.seek_to(mut p: Player, at: f64) needs { std.os.Libc, PipeSys } {
     if !p.has_current { return }
     p.command([quoted("seek"), "${secs_of(at)}", quoted("absolute+exact")])
 }
 
-pub fn Player.louder(mut p: Player, by: i64) needs { std.os.Libc } {
+pub fn Player.louder(mut p: Player, by: i64) needs { std.os.Libc, PipeSys } {
     let now = p.volume.to_i64() + by
     p.set("volume", "${std.num.clamp(now, 0, 130)}")
     if p.mute { p.set("mute", "false") }
 }
 
-pub fn Player.toggle_mute(mut p: Player) needs { std.os.Libc } {
+pub fn Player.toggle_mute(mut p: Player) needs { std.os.Libc, PipeSys } {
     p.command([quoted("cycle"), quoted("mute")])
 }
 
 /// Off, then the whole queue, then this song.
-pub fn Player.cycle_repeat(mut p: Player) needs { std.os.Libc } {
+pub fn Player.cycle_repeat(mut p: Player) needs { std.os.Libc, PipeSys } {
     if p.loop_one {
         p.set("loop-file", quoted("no"))
         p.set("loop-playlist", quoted("no"))
@@ -341,7 +391,7 @@ pub fn Player.cycle_repeat(mut p: Player) needs { std.os.Libc } {
     }
 }
 
-pub fn Player.toggle_shuffle(mut p: Player) needs { std.os.Libc } {
+pub fn Player.toggle_shuffle(mut p: Player) needs { std.os.Libc, PipeSys } {
     if p.shuffled {
         p.command([quoted("playlist-unshuffle")])
     } else {
@@ -350,14 +400,14 @@ pub fn Player.toggle_shuffle(mut p: Player) needs { std.os.Libc } {
     p.set("user-data/wax/shuffled", if p.shuffled { "false" } else { "true" })
 }
 
-pub fn Player.remove(mut p: Player, at: u64) needs { std.os.Libc } {
+pub fn Player.remove(mut p: Player, at: u64) needs { std.os.Libc, PipeSys } {
     if at < p.queue.len() {
         p.command([quoted("playlist-remove"), "${at}"])
     }
 }
 
 /// Moves a queue entry one place up or down.
-pub fn Player.shift(mut p: Player, at: u64, down: bool) needs { std.os.Libc } {
+pub fn Player.shift(mut p: Player, at: u64, down: bool) needs { std.os.Libc, PipeSys } {
     if down {
         if at + 1 >= p.queue.len() { return }
         p.command([quoted("playlist-move"), "${at}", "${at + 2}"])
@@ -367,12 +417,12 @@ pub fn Player.shift(mut p: Player, at: u64, down: bool) needs { std.os.Libc } {
     }
 }
 
-pub fn Player.clear(mut p: Player) needs { std.os.Libc } {
+pub fn Player.clear(mut p: Player) needs { std.os.Libc, PipeSys } {
     p.command([quoted("stop")])
     p.set("user-data/wax/shuffled", "false")
 }
 
-pub fn Player.quit(mut p: Player) needs { std.os.Libc } {
+pub fn Player.quit(mut p: Player) needs { std.os.Libc, PipeSys } {
     p.command([quoted("quit")])
 }
 

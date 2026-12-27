@@ -100,7 +100,7 @@ priv fn shows_images() -> bool needs { std.sys.Env } {
     let term = env_or("TERM", "")
     let program = env_or("TERM_PROGRAM", "")
     let can = term.contains("kitty") || term.contains("ghostty") || program == "WezTerm" || env_or("KITTY_WINDOW_ID", "").len() > 0
-    can && env_or("TMUX", "").len() == 0 && env_or("SSH_CONNECTION", "").len() == 0 && env_or("WAX_PLAIN", "").len() == 0
+    can && !on_windows() && env_or("TMUX", "").len() == 0 && env_or("SSH_CONNECTION", "").len() == 0 && env_or("WAX_PLAIN", "").len() == 0
 }
 
 /// Only kitty draws text at twice the size; elsewhere the request would swallow the title.
@@ -108,7 +108,7 @@ priv fn shows_big_text() -> bool needs { std.sys.Env } {
     shows_images() && env_or("TERM", "").contains("kitty") && env_or("KITTY_WINDOW_ID", "").len() > 0
 }
 
-priv fn send(mut h: terminal.Host, text: str) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn send(mut h: terminal.Host, text: str) needs { terminal.HostSys, std.os.Libc, PipeSys, std.os.ExitCleanup } {
     if text.len() == 0 { return }
     let code: [u8] = text
     let _ = h.write(code)
@@ -142,7 +142,8 @@ priv fn words_stamp(a: App) -> str {
 }
 
 priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Command needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+    std.sys.Env,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, terminal.HostSys, std.os.Libc, PipeSys, std.os.ExitCleanup,
 } {
     let buf: [u8; 4096] = [0; 4096]
     let last = h.now()
@@ -173,7 +174,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
         moving = still_moving
 
         // A player that has gone leaves an empty queue behind: that one is not to be saved.
-        if a.player.fd < 0 {
+        if !a.player.connected() {
             had_queue = false
         } else if a.player.queue.len() > 0 {
             had_queue = true
@@ -326,7 +327,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
 
 /// One frame as plain text, for tests and bug reports.
 priv fn dump(mut a: App, o: Options) -> str needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Env, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Env, std.os.Libc, PipeSys,
 } {
     let _ = a.player.connect(socket_path(a.dirs))
     // Long enough for a big folder to be read for the first time.
@@ -353,9 +354,23 @@ priv fn dump(mut a: App, o: Options) -> str needs {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, PipeSys,
     } {
-        let o = parse_options(std.os.args())
+        let args = std.os.args()
+        // Two commands wax gives itself: start something on its own, and do a slow job.
+        if args.len() >= 4 && args[0] == "__spawn" {
+            let argv: Vec<str> = []
+            for i in 3..args.len() { argv.push(args[i].clone()) }
+            let pid = spawn_alone(args[2], argv)
+            let _ = write_file(args[1], "${pid}\n")
+            return if pid > 0 { 0 } else { 1 }
+        }
+        if args.len() >= 2 && args[0] == "__job" {
+            let rest: Vec<str> = []
+            for i in 2..args.len() { rest.push(args[i].clone()) }
+            return run_job(args[1], rest)
+        }
+        let o = parse_options(args)
         if o.help {
             std.sys.Stdio.write_out(USAGE) ?? ()
             return 0
@@ -374,7 +389,7 @@ pub fn main() -> u8 {
         if o.verb.len() > 0 { return remote(d, cfg, o.verb, o.rest) }
 
         for tool in ["mpv", "ffmpeg", "ffprobe", "yt-dlp"] {
-            if run_text(["sh", "-c", r#"command -v "$1""#, "sh", tool.clone()]).len() == 0 {
+            if find_program(tool).len() == 0 {
                 std.sys.Stdio.eprintln("wax: ${tool} is not installed, and wax needs it")
                 return 1
             }
@@ -408,11 +423,12 @@ pub fn main() -> u8 {
         a.big_text = shows_big_text()
         let ws = h.size()
         let caps = terminal.caps_from_env()
+        if on_windows() && !(caps.color is .Mono) { caps.color = terminal.ColorDepth.Truecolor }
         let u = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
         let ending = run_loop(mut a, mut h, mut u)
         let status = terminal.Host.close(move h).to_u8()
 
-        if a.player.fd >= 0 {
+        if a.player.connected() {
             save_queue(a.dirs, a.player)
             save_position(a.dirs, a.player)
             a.cfg.volume = a.player.volume

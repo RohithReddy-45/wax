@@ -1,0 +1,296 @@
+/// The slow work, run by `wax __job` in a process of its own so that the screen never waits.
+/// Each job writes to a log that ends `WAXEXIT n`, which is how the screen knows it is done.
+/// Starting programs this way, and not through a shell, is the same on every system.
+namespace wax
+
+/// Starts `argv` on its own, to outlive us, with its output added to `log`. Returns its process.
+pub fn spawn_alone(log: str, argv: Vec<str>) -> u64 needs { std.sys.Process } {
+    if argv.len() == 0 { return 0 }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: std.sys.Stream.File { path: log.clone(), append: true },
+        stderr: std.sys.Stream.File { path: log.clone(), append: true },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        match move std.sys.IoChild.detach(move child) {
+            .Ok { value } => value.to_u64(),
+            .Err { error } => {
+                let std.sys.IoDetachError { child: kept, error: _ } = move error
+                std.sys.IoChild.abort(move kept)
+                0
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+/// Starts a program that carries on whatever happens to us, and returns its process.
+///
+/// Elsewhere than Windows a go-between starts it and leaves at once, so no finished process is
+/// ever left waiting for us to collect it. On Windows nothing needs collecting, and a go-between
+/// would take the program down with it when it left.
+pub fn launch(log: str, argv: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let _ = delete_file(log)
+    if on_windows() { return spawn_alone(log, argv) }
+    let me: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return 0 }
+    // The answer comes back in a file: a pipe would be held open by what gets started.
+    let answer = "${log}.pid"
+    let all: Vec<str> = [me.clone(), "__spawn", answer.clone(), log.clone()]
+    for a in argv { all.push(a.clone()) }
+    let _ = run_code(all)
+    let pid = num(read_or_empty(answer).trim())
+    let _ = delete_file(answer)
+    pid
+}
+
+pub fn launch_job(log: str, kind: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let me: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return 0 }
+    let all: Vec<str> = [me.clone(), "__job", kind.clone()]
+    for a in args { all.push(a.clone()) }
+    launch(log, all)
+}
+
+// ---------------------------------------------------------------- shared
+
+/// A list file of NUL-terminated fields, `each` to a group.
+pub fn write_list(path: str, groups: Vec<Vec<str>>) -> bool needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    for group in groups {
+        for field in group {
+            let bytes: [u8] = field
+            for b in bytes { out.push(b) }
+            out.push(0)
+        }
+    }
+    try {
+        std.sys.Fs.write(path, out)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn read_list(path: str, each: u64) -> Vec<Vec<str>> needs { std.sys.Fs } {
+    let groups: Vec<Vec<str>> = []
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return groups }
+    let group: Vec<str> = []
+    let from = 0u64
+    for i in 0..bytes.len() {
+        if bytes[i] != 0 { continue }
+        let text: str = try { std.text.from_utf8_slice(bytes[from..i])? } catch { std.Malformed { .. } => "" }
+        group.push(move text)
+        from = i + 1
+        if group.len() == each {
+            groups.push(std.mem.replace(mut group, []))
+        }
+    }
+    groups
+}
+
+priv fn move_over(source: str, target: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.rename(source, target)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Cuts the first picture in `source` square and `side` wide, as `args` says, into `target`.
+priv fn picture_of(source: str, side: u64, args: Vec<str>, target: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let tmp = "${target}.tmp.${if args.len() > 0 { "raw" } else { "png" }}"
+    let filter = "crop=min(iw\\,ih):min(iw\\,ih),scale=${side}:${side}"
+    let argv: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source.clone(), "-map", "0:v:0", "-frames:v", "1", "-vf", filter]
+    for a in args { argv.push(a.clone()) }
+    argv.push(tmp.clone())
+    let ok = run_code(argv) == 0 && size_of(tmp) > 0 && move_over(tmp, target)
+    if !ok { let _ = delete_file(tmp) }
+    ok
+}
+
+priv fn fetch(url: str, target: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    run_code(["curl", "-sfL", "--max-time", "10", "-o", target.clone(), url.clone()]) == 0 && size_of(target) > 0
+}
+
+priv fn folder_covers(dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if dir.len() == 0 { return out }
+    for name in ["cover", "folder", "front"] {
+        for ext in ["jpg", "jpeg", "png", "webp"] { out.push("${dir}/${name}.${ext}") }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the jobs
+
+/// The cover of one song: `[file, rgb, png, video, folder, thumbnails]`.
+priv fn cover_job(args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    if args.len() < 6 { return 2 }
+    let source = args[0].clone()
+    let out = args[1].clone()
+    let png = args[2].clone()
+    let video = args[3].clone()
+    let none: Vec<str> = []
+    if size_of(png) == 0 && source.len() > 0 { let _ = picture_of(source, FULL, none, png) }
+    if size_of(png) == 0 {
+        for file in folder_covers(args[4]) {
+            if size_of(png) == 0 && exists(file) { let _ = picture_of(file, FULL, none, png) }
+        }
+    }
+    if size_of(png) == 0 && video.len() > 0 {
+        let thumb = "${args[5]}/${video}.jpg"
+        if size_of(thumb) == 0 && !fetch("https://i.ytimg.com/vi/${video}/maxresdefault.jpg", thumb) {
+            let _ = fetch("https://i.ytimg.com/vi/${video}/mqdefault.jpg", thumb)
+        }
+        if size_of(thumb) > 0 { let _ = picture_of(thumb, FULL, none, png) }
+    }
+    if size_of(png) == 0 { return 1 }
+    if picture_of(png, FULL, ["-f", "rawvideo", "-pix_fmt", "rgb24"], out) { 0 } else { 1 }
+}
+
+/// One list thumbnail: `[rgb, file, video, folder, thumbnails]`.
+priv fn small_cover(g: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    if g.len() < 5 { return }
+    let out = g[0].clone()
+    let raw: Vec<str> = ["-f", "rawvideo", "-pix_fmt", "rgb24"]
+    let got = g[1].len() > 0 && picture_of(g[1], THUMB, raw, out)
+    if !got {
+        for file in folder_covers(g[3]) {
+            if !got && exists(file) { got = picture_of(file, THUMB, raw, out) }
+        }
+    }
+    if !got && g[2].len() > 0 {
+        let thumb = "${g[4]}/${g[2]}.jpg"
+        if size_of(thumb) == 0 {
+            thumb = "${g[4]}/${g[2]}.mq.jpg"
+            if size_of(thumb) == 0 { let _ = fetch("https://i.ytimg.com/vi/${g[2]}/mqdefault.jpg", thumb) }
+        }
+        if size_of(thumb) > 0 { got = picture_of(thumb, THUMB, raw, out) }
+    }
+    // An empty file records that there is none, so it is not looked for again.
+    if !got { let _ = write_file(out, "") }
+}
+
+/// The tags of one file: `[json, file]`.
+priv fn probe_one(g: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    if g.len() < 2 { return }
+    let text = run_text([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration:format_tags:stream_tags", "-of", "json", g[1].clone(),
+    ])
+    let _ = write_file(g[0], text)
+}
+
+/// Samples of one song: `[file, pcm, folder]`. Only one song's are kept.
+priv fn decode_job(args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    if args.len() < 3 { return 2 }
+    let entries = try { std.sys.Fs.list(args[2])? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if e.name.ends_with(".pcm") || e.name.ends_with(".pcm.tmp") { let _ = delete_file("${args[2]}/${e.name}") }
+    }
+    let tmp = "${args[1]}.tmp"
+    let code = run_through(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", args[0].clone(), "-vn", "-ac", "1", "-ar", "22050", "-f", "s16le", tmp.clone()])
+    if code == 0 && move_over(tmp, args[1]) { 0 } else { 1 }
+}
+
+/// Words for one song from lrclib.net: `[json, title, artist, seconds]`.
+priv fn lyrics_job(args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    if args.len() < 4 { return 2 }
+    let agent = "wax/${VERSION} (terminal music player)"
+    let title = "track_name=${args[1]}"
+    let exact = run_code([
+        "curl", "-sf", "--max-time", "10", "-A", agent.clone(), "-G", "https://lrclib.net/api/get", "--data-urlencode", title.clone(),
+        "--data-urlencode", "artist_name=${args[2]}", "--data-urlencode", "duration=${args[3]}", "-o", args[0].clone(),
+    ])
+    if exact == 0 { return 0 }
+    run_code(["curl", "-sf", "--max-time", "10", "-A", agent, "-G", "https://lrclib.net/api/search", "--data-urlencode", title, "-o", args[0].clone()])
+}
+
+priv fn search_job(args: Vec<str>) -> u64 needs { std.sys.Process } {
+    if args.len() < 1 { return 2 }
+    run_through([
+        "yt-dlp", "--flat-playlist", "--no-warnings", "--encoding", "utf-8", "--print",
+        "WAXS|%(id)s|%(duration|0)s|%(uploader,channel|)s|%(title)s", "--", "ytsearch20:${args[0]}",
+    ])
+}
+
+/// Whether yt-dlp can put covers inside the files it saves.
+priv fn has_mutagen() -> bool needs { std.sys.Process } {
+    run_code(["python3", "-c", "import mutagen"]) == 0 || run_code(["python", "-c", "import mutagen"]) == 0
+}
+
+/// `[whole, music folder, archive, thumbnails, address, extra arguments...]`
+priv fn download_job(args: Vec<str>) -> u64 needs { std.sys.Process } {
+    if args.len() < 5 { return 2 }
+    let whole = args[0] == "1"
+    let which: str = if whole { "--yes-playlist" } else { "--no-playlist" }
+    let extra: Vec<str> = []
+    for i in 5..args.len() { extra.push(args[i].clone()) }
+
+    let listing: Vec<str> = ["yt-dlp", which.clone(), "--flat-playlist", "--no-warnings", "--encoding", "utf-8", "--print", "WAXL|%(id)s|%(playlist_title|)s"]
+    for a in extra { listing.push(a.clone()) }
+    listing.push("--")
+    listing.push(args[4].clone())
+    let _ = run_through(listing)
+
+    // A whole playlist gets a folder of its own. (yt-dlp rewrites a "/" that comes from a field.)
+    let folder = if whole { "%(playlist_title)s/" } else { "" }
+    let get: Vec<str> = [
+        "yt-dlp", which, "--newline", "--no-colors", "--progress", "--no-quiet", "--no-simulate", "--ignore-errors",
+        "--encoding", "utf-8", "-f", "bestaudio/best", "-x", "--embed-metadata", "--write-thumbnail", "--convert-thumbnails", "jpg",
+    ]
+    if has_mutagen() { get.push("--embed-thumbnail") }
+    let rest: Vec<str> = [
+        "--download-archive", args[2].clone(),
+        "-o", "${args[1]}/${folder}%(title)s.%(ext)s",
+        "-o", "thumbnail:${args[3]}/%(id)s.%(ext)s",
+        "-o", "pl_thumbnail:${args[3]}/%(id)s.%(ext)s",
+        "--progress-template", "download:WAXP|%(progress._percent_str)s|%(progress._speed_str)s",
+        "--print", "before_dl:WAXT|%(playlist_index|0)s|%(n_entries|0)s|%(title)s",
+        "--print", "after_move:WAXF|%(filepath)s",
+    ]
+    for a in rest { get.push(a.clone()) }
+    for a in extra { get.push(a.clone()) }
+    get.push("--")
+    get.push(args[4].clone())
+    run_through(get)
+}
+
+/// `wax __job KIND ...`. Returns the exit status, which is also the log's last line.
+pub fn run_job(kind: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let code: u64 = match kind {
+        "cover" => cover_job(args),
+        "thumbs" => {
+            if args.len() > 0 {
+                // Several at once: most of the time goes on waiting for other programs.
+                let groups = read_list(args[0], 5)
+                std.tasks.par_for(groups.view_of()) { g => small_cover(g) }
+            }
+            0
+        }
+        "probe" => {
+            if args.len() > 0 {
+                let groups = read_list(args[0], 2)
+                std.tasks.par_for(groups.view_of()) { g => probe_one(g) }
+            }
+            0
+        }
+        "decode" => decode_job(args),
+        "lyrics" => lyrics_job(args),
+        "search" => search_job(args),
+        "download" => download_job(args),
+        _ => 2,
+    }
+    std.sys.Stdio.write_out("\nWAXEXIT ${code}\n") ?? ()
+    code.to_u8()
+}

@@ -21,7 +21,7 @@ pub fn save_position(d: Dirs, p: Player) needs { std.sys.Fs } {
 
 /// Puts the last queue back into a new player, paused where it was. Returns the position in the
 /// song to jump to once it has loaded.
-pub fn restore_queue(d: Dirs, mut p: Player) -> f64 needs { std.sys.Fs, std.os.Libc } {
+pub fn restore_queue(d: Dirs, mut p: Player) -> f64 needs { std.sys.Fs, std.os.Libc, PipeSys } {
     let songs: Vec<str> = []
     for line in read_or_empty(queue_file(d)).split("\n") {
         if line.len() > 0 { songs.push(line.clone()) }
@@ -37,7 +37,7 @@ pub fn restore_queue(d: Dirs, mut p: Player) -> f64 needs { std.sys.Fs, std.os.L
 }
 
 /// Waits for mpv to report itself, up to a second.
-priv fn listen(mut p: Player, rounds: u64) needs { std.sys.Clock, std.os.Libc } {
+priv fn listen(mut p: Player, rounds: u64) needs { std.sys.Clock, std.os.Libc, PipeSys } {
     for _i in 0..rounds {
         std.time.sleep(std.time.millis(10))
         let _ = p.pump()
@@ -55,7 +55,7 @@ priv fn signed(text: str) -> (bool, i64) {
 
 /// Runs `wax <verb> ...`. Returns the exit status.
 pub fn remote(d: Dirs, cfg: Config, verb: str, args: Vec<str>) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Stdio, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Stdio, std.os.Libc, PipeSys,
 } {
     let first: str = if args.len() > 0 { args[0].clone() } else { "" }
     if verb == "get" {
@@ -123,7 +123,7 @@ pub fn remote(d: Dirs, cfg: Config, verb: str, args: Vec<str>) -> u8 needs {
             return 2
         }
         for a in args {
-            let target: str = if is_url(a) { a.clone() } else { std.path.resolve(a) ?? a.clone() }
+            let target: str = if is_url(a) { a.clone() } else { portable(std.path.resolve(a) ?? a.clone()) }
             if !is_url(target) && !exists(target) {
                 std.sys.Stdio.eprintln("wax: no such file: ${a}")
                 return 1

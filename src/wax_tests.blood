@@ -332,7 +332,7 @@ test "the spectrum of a pure tone peaks in its own band" {
 }
 
 test "keys move, filter and ask before anything destructive" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PipeSys } {
         let a = busy_app()
         a.refresh()
         let _ = on_key(mut a, 'j', 0)
@@ -377,7 +377,7 @@ test "a see-through background leaves the terminal's own colour, and still paint
 }
 
 test "a playlist name already taken is not overwritten" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PipeSys } {
         let a = busy_app()
         a.pick_songs = ["/music/Song 1.opus"]
         a.typing = TYPE_NAME
@@ -497,7 +497,7 @@ priv fn pictures() -> Gfx needs { std.sys.Fs } {
 }
 
 test "the picture screen lays out a record, a large title and clickable rows" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PipeSys } {
         let a = picture_app()
         let gfx = pictures()
         let u = screen(150, 34)
@@ -535,7 +535,7 @@ test "the picture screen lays out a record, a large title and clickable rows" {
 }
 
 test "the picture screen survives any size, view and state" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PipeSys } {
         let a = picture_app()
         a.cell_w = 5
         a.cell_h = 10
@@ -562,7 +562,7 @@ test "the picture screen survives any size, view and state" {
 }
 
 test "themes preview as you move and go back if you back out" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PipeSys } {
         let a = busy_app()
         a.retheme()
         a.refresh()
@@ -582,3 +582,29 @@ test "themes preview as you move and go back if you back out" {
     }
 }
 
+
+test "a program started on its own writes to its log" {
+    provide { std.sys.Host } {
+        let log = "/tmp/wax-tests-spawn.log"
+        let _ = delete_file(log)
+        assert spawn_alone(log, ["sh", "-c", "echo out; echo err >&2"]) > 1
+        for _i in 0..100u64 {
+            if read_or_empty(log).contains("err") { break }
+            std.time.sleep(std.time.millis(20))
+        }
+        assert read_or_empty(log).contains("out") && read_or_empty(log).contains("err")
+        let _ = delete_file(log)
+    }
+}
+
+test "a job's list of files survives spaces, bars and quotes" {
+    provide { std.sys.Host } {
+        let path = "/tmp/wax-tests-list"
+        assert write_list(path, [["a b", "c|d"], ["\"e\"", ""]])
+        let back = read_list(path, 2)
+        assert back.len() == 2
+        assert back[0][0] == "a b" && back[0][1] == "c|d"
+        assert back[1][0] == "\"e\"" && back[1][1] == ""
+        let _ = delete_file(path)
+    }
+}
