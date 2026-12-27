@@ -13,6 +13,10 @@ pub struct Config {
     art: u64 = 0
     volume: u64 = 70
     see_through: bool = false
+    /// A playlist downloads into a folder of its own, or straight into the music folder.
+    playlist_folders: bool = true
+    /// Pass over playlist songs that are in the library from another upload.
+    skip_same: bool = true
     /// One line to a song, without covers.
     compact: bool = false
     /// How solid the backdrop is on terminals that show images, in percent.
@@ -41,6 +45,8 @@ pub fn parse_config(text: str, home: str) -> Config {
             "art" => c.art = if value == "cover" { ART_COVER } else if value == "bars" { ART_BARS } else { ART_RECORD },
             "volume" => c.volume = std.num.min(num(value), 130),
             "see-through" => c.see_through = value == "on",
+            "playlist-folders" => c.playlist_folders = value != "off",
+            "skip-same-songs" => c.skip_same = value != "off",
             "rows" => c.compact = value == "compact",
             "opacity" => c.opacity = std.num.clamp(num(value), 0, 100),
             "fps" => c.fps = std.num.clamp(num(value), 1, 30),

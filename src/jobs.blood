@@ -242,31 +242,46 @@ priv fn taken_names(music: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-/// `[whole, music folder, archive, thumbnails, address, songs you have, extra arguments...]`
+/// The listed playlist's folder name, as `yt-dlp` would write it, or "".
+priv fn playlist_folder(listing: str) -> str {
+    for line in listing.split("\n") {
+        if !line.starts_with("WAXG|") { continue }
+        let name: str = line[5..line.len()].clone()
+        return if name == "NA" || name == "." || name == ".." { "" } else { name }
+    }
+    ""
+}
+
+/// `[whole, music folder, archive, thumbnails, address, songs you have, folders, compare, extra arguments...]`
 ///
-/// Everything is saved straight into the music folder. A playlist is listed first, so that songs you
-/// have under another upload can be passed over, and a different song whose file name is taken can
-/// be saved under one of its own rather than lost.
+/// A playlist is listed before anything is fetched, so that songs you have under another upload can
+/// be passed over, and a different song whose file name is taken can be saved under one of its own
+/// rather than lost.
 priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if args.len() < 6 { return 2 }
+    if args.len() < 8 { return 2 }
     let whole = args[0] == "1"
     let music = args[1].clone()
     let which: str = if whole { "--yes-playlist" } else { "--no-playlist" }
     let extra: Vec<str> = []
-    for i in 6..args.len() { extra.push(args[i].clone()) }
+    for i in 8..args.len() { extra.push(args[i].clone()) }
 
     let listing: Vec<str> = [
         "yt-dlp", which.clone(), "--flat-playlist", "--no-warnings", "--encoding", "utf-8", "--print", "WAXL|%(id)s|%(playlist_title|)s",
-        "--print", "WAXN|%(id)s|%(duration|0)s|%(url,webpage_url)s|%(title)S|%(title)s",
+        "--print", "WAXG|%(playlist_title|)S", "--print", "WAXN|%(id)s|%(duration|0)s|%(url,webpage_url)s|%(title)S|%(title)s",
     ]
     for a in extra { listing.push(a.clone()) }
     listing.push("--")
     listing.push(args[4].clone())
     let _ = run_into(log, listing)
 
-    let chosen = plan(read_or_empty(log), read_list(args[5], 4), read_or_empty(args[2]), taken_names(music), whole)
+    let listed = read_or_empty(log)
+    let folder = if whole && args[6] == "1" { playlist_folder(listed) } else { "" }
+    let into: str = if folder.len() > 0 { "${music}/${folder}" } else { music.clone() }
+    let chosen = plan(listed, read_list(args[5], 4), read_or_empty(args[2]), taken_names(into), whole && args[7] == "1")
     let _ = delete_file(args[5])
     for h in chosen.had { std.sys.Stdio.write_out("WAXD\t${h.id}\t${h.title}\t${h.path}\n") ?? () }
+    // A "%" in a folder's name is not the start of a field.
+    let place: str = into.replace("%", "%%")
 
     let base: Vec<str> = [
         "yt-dlp", "--newline", "--no-colors", "--progress", "--no-quiet", "--no-simulate", "--ignore-errors",
@@ -291,7 +306,7 @@ priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sy
     let get = base.clone()
     get.push(which)
     get.push("-o")
-    get.push("${music}/%(title)s.%(ext)s")
+    get.push("${place}/%(title)s.%(ext)s")
     if ids.len() > 0 {
         get.push("--match-filters")
         get.push(leave_out(ids))
@@ -305,7 +320,7 @@ priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sy
         let one = base.clone()
         one.push("--no-playlist")
         one.push("-o")
-        one.push("${music}/%(title)s (%(id)s).%(ext)s")
+        one.push("${place}/%(title)s (%(id)s).%(ext)s")
         one.push("--")
         one.push(c.1.clone())
         let got = run_into(log, one)

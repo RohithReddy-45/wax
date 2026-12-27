@@ -70,7 +70,7 @@ pub fn remote(d: Dirs, cfg: Config, verb: str, args: Vec<str>) -> u8 needs {
         let have: Vec<str> = []
         for t in library.tracks { have.push(t.url.clone()) }
         remember_downloads(cfg.music, have)
-        let job = start_download(d, wall_stamp(), cfg.music, first, whole, first, words(cfg.ytdlp_args), held_songs(library))
+        let job = start_download(d, wall_stamp(), cfg, first, whole, first, held_songs(library))
         if job.pid == 0 {
             std.sys.Stdio.eprintln("wax: could not start the download")
             return 1

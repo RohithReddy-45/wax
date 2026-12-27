@@ -83,16 +83,18 @@ pub fn jobs_dir(d: Dirs) -> str { "${d.cache}/jobs" }
 
 /// Starts a download; `extra` comes from the settings file.
 pub fn start_download(
-    d: Dirs, stamp: u64, music: str, url: str, whole: bool, title: str, extra: Vec<str>, have: Vec<Vec<str>>,
+    d: Dirs, stamp: u64, cfg: Config, url: str, whole: bool, title: str, have: Vec<Vec<str>>,
 ) -> Download needs { std.sys.Fs, std.sys.Process } {
     let log = "${jobs_dir(d)}/${stamp}.log"
     // What you have, for the job to compare a playlist with.
     let held = "${jobs_dir(d)}/${stamp}.have"
     let _ = write_list(held, have)
+    let music = cfg.music.clone()
     let args: Vec<str> = [
         if whole { "1" } else { "0" }, music.clone(), "${music}/archive.txt", "${d.cache}/thumbs", url.clone(), held,
+        if cfg.playlist_folders { "1" } else { "0" }, if cfg.skip_same { "1" } else { "0" },
     ]
-    for a in extra { args.push(a.clone()) }
+    for a in words(cfg.ytdlp_args) { args.push(a.clone()) }
     let pid = launch_job(log, "download", args)
     let _ = write_file("${jobs_dir(d)}/${stamp}.job", "${pid}\n${url}\n${title}\n")
     Download { log, pid, url: url.clone(), title: title.clone() }
