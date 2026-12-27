@@ -25,6 +25,8 @@ pub struct Download {
     skipped: u64 = 0
     done: bool = false
     error: str = ""
+    /// How many videos could not be had.
+    failed: u64 = 0
     /// The playlist's name and videos, in order, when a whole one was asked for.
     list: str = ""
     ids: Vec<str> = []
@@ -140,6 +142,7 @@ pub fn Download.read_log(mut j: Download, log: str) -> bool {
         }
     }
     j.saved = saved
+    j.failed = failed
     j.skipped = skipped
     j.ids = ids
     let passed = had.len()
@@ -167,6 +170,15 @@ pub fn reason(message: str) -> str {
     message.clone()
 }
 
+/// What to say of a finished download.
+pub fn Download.outcome(j: Download) -> str {
+    let got: str = if j.saved > 0 { "saved ${count_of(j.saved, "song")}" } else { "already in your library" }
+    if j.error.len() == 0 { return got }
+    // Nothing but trouble: say what it was.
+    if j.saved == 0 && j.skipped == 0 && j.had.len() == 0 { return j.error.clone() }
+    if j.failed > 0 { "${got}, ${j.failed} unavailable" } else { got }
+}
+
 /// Downloads not yet taken in: still going, or finished while nobody was looking.
 pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.Process } {
     let out: Vec<Download> = []
@@ -191,7 +203,13 @@ pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.P
 /// What the library holds, for a download to be checked against: `[seconds, title, path, video]`.
 pub fn held_songs(lib: Library) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = []
-    for t in lib.tracks { out.push(["${t.secs}", t.title.clone(), t.path.clone(), video_id(t.url)]) }
+    for t in lib.tracks {
+        let id = video_id(t.url)
+        out.push(["${t.secs}", t.title.clone(), t.path.clone(), id.clone()])
+        // The file's name often says more than the title kept from its tags, such as the film.
+        let stem = file_stem(t.path)
+        if stem != t.title { out.push(["${t.secs}", stem, t.path.clone(), id]) }
+    }
     out
 }
 
