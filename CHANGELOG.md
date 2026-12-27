@@ -2,11 +2,12 @@
 
 ## 0.1.2 (2026-12-28)
 
-- Playlist downloads are saved in the music folder with everything else, not in a folder of their
-  own. The playlist file still lists them in order.
-- A playlist song that matches one of yours by name and length is not fetched again from another
-  upload. The downloads list names each one passed over.
+- A playlist song you already have from another upload is not fetched again, when the titles agree
+  and the lengths are within seconds. The downloads list names each one. `skip-same-songs=off` turns
+  this off.
+- `playlist-folders=off` saves playlist downloads straight into the music folder.
 - A different song whose file name is taken is saved with the video's ID in its name.
+- A few unavailable videos no longer show a whole playlist download as failed.
 
 ## 0.1.1 (2026-12-27)
 

@@ -1,23 +1,32 @@
 /// Telling a song you already have from a new one, when a playlist offers it as another upload;
 /// and what to do with each video of a playlist before fetching it.
+///
+/// Titles come in every shape: "Song", "Artist - Song", "Song | Film | Singers". So whole titles
+/// are compared, never a guess at which part is the name, and every doubt is settled by fetching: a
+/// second copy is a nuisance, a song silently left out is worse.
 namespace wax
 
 /// What a title says about which song it is.
 pub struct SongName {
-    /// The song's own name: what comes before the film, the singers and the words uploaders add.
-    key: str = ""
-    /// The whole title, in letters and digits only.
-    all: str = ""
-    /// The film it says it is from, or "".
-    film: str = ""
+    /// Every word that tells songs apart.
+    words: Vec<str> = []
+    /// Those before the first `|` or bracket, where film and singers usually start.
+    name: Vec<str> = []
+    /// Words that make it another recording: a remix, a live take, another language.
+    marks: Vec<str> = []
     secs: u64 = 0
 }
 
-/// How far two uploads of one song may differ in length.
+/// How far two uploads of one song may differ in length, and how far for a title of one word,
+/// which says too little to go on.
 const SAME_SECS: u64 = 6
+const BARE_SECS: u64 = 2
 
-/// Letters and digits of any script. Punctuation goes, with the look-alikes that `yt-dlp` puts in
-/// file names for characters a name cannot hold.
+/// Songs passed over in one playlist, at most: each is named on yt-dlp's command line.
+const MOST_PASSED: u64 = 1000
+
+/// Letters and digits of any script. Punctuation parts words, as do the look-alikes that `yt-dlp`
+/// puts in file names for characters a name cannot hold.
 priv fn keeps(v: u64) -> bool {
     if v < 128 { return (v >= '0' && v <= '9') || (v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') }
     !((v >= 0x2010 && v <= 0x206F) || (v >= 0xFF00 && v <= 0xFF0F) || (v >= 0xFF1A && v <= 0xFF20)
@@ -25,58 +34,103 @@ priv fn keeps(v: u64) -> bool {
         || v == 0xB7)
 }
 
-priv fn squash(s: str) -> str {
-    let out = ""
-    for c in s.chars() {
-        if keeps(c.to_u64()) { out.push(std.text.from_scalar(c.to_u64().to_u32())) }
+priv fn holds(list: Vec<str>, word: str) -> bool {
+    for w in list {
+        if w == word { return true }
     }
+    false
+}
+
+priv fn all_in(some: Vec<str>, list: Vec<str>) -> bool {
+    for w in some {
+        if !holds(list, w) { return false }
+    }
+    true
+}
+
+/// Words uploaders add that say nothing about which song it is.
+priv fn filler(w: str) -> bool {
+    w == "full" || w == "video" || w == "song" || w == "lyric" || w == "lyrics" || w == "lyrical" || w == "official"
+        || w == "audio" || w == "music" || w == "from" || w == "hd" || w == "4k" || w == "mv" || w == "visualizer"
+        || w == "remaster" || w == "remastered"
+}
+
+priv fn another_recording(w: str) -> bool {
+    for mark in [
+        "remix", "mix", "edit", "live", "acoustic", "unplugged", "reprise", "instrumental", "karaoke", "cover", "version",
+        "slowed", "reverb", "sped", "lofi", "female", "male", "duet", "mashup", "medley", "extended", "stripped",
+        "orchestral", "hindi", "tamil", "telugu", "kannada", "malayalam", "punjabi", "bengali", "marathi", "english",
+        "spanish", "french", "korean", "japanese", "chinese",
+    ] {
+        if w == mark { return true }
+    }
+    false
+}
+
+/// The telling words of `s`, each once.
+priv fn words_of(s: str) -> Vec<str> {
+    // "Taylor's" is one word.
+    let text: str = s.replace("'", "").replace("’", "")
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        if keeps(c.to_u64()) {
+            word.push(std.text.from_scalar(c.to_u64().to_u32()))
+            continue
+        }
+        if word.len() > 0 && !filler(word) && !holds(out, word) { out.push(word.clone()) }
+        word = ""
+    }
+    if word.len() > 0 && !filler(word) && !holds(out, word) { out.push(move word) }
     out
 }
 
 pub fn song_name(title: str, secs: u64) -> SongName {
-    let s: str = lower(title).replace("｜", "|")
-    // A number from a playlist, "31 - ".
-    let dash = s.find(" - ") ?? 0
-    if dash > 0 && dash <= 4 && num(s[0..dash].clone()) > 0 {
-        let rest: str = s[dash + 3..s.len()].clone()
-        s = rest
-    }
+    let s: str = lower(title)
     let head: str = s.clone()
-    for mark in ["|", "(", "[", " - "] {
+    for mark in ["|", "｜", "(", "（", "[", "【"] {
         let i = head.find(mark) ?? head.len()
         if i < head.len() {
             let cut: str = head[0..i].clone()
-            if squash(cut).len() > 0 { head = cut }
+            if words_of(cut).len() > 0 { head = cut }
         }
     }
-    let key = ""
-    for word in head.split(" ") {
-        let w = squash(word)
-        let added = w == "full" || w == "video" || w == "song" || w == "lyric" || w == "lyrical" || w == "official" || w == "audio" || w == "music"
-        if !added { key.push(w) }
+    let words = words_of(s)
+    let marks: Vec<str> = []
+    for w in words {
+        if another_recording(w) { marks.push(w.clone()) }
     }
-    if key.len() == 0 { key = squash(head) }
-    let film = ""
-    let i = s.find("(from ") ?? s.len()
-    if i < s.len() {
-        let rest: str = s[i + 6..s.len()].clone()
-        let end = rest.find(")") ?? rest.len()
-        let inside: str = rest[0..end].clone()
-        film = squash(inside)
-    }
-    SongName { key, all: squash(s), film, secs }
+    SongName { words, name: words_of(head), marks, secs }
 }
 
-/// Whether two titles are one song: the same name, or one film's song named at two lengths of
-/// title; and in either case about the same running time.
+/// Whether two titles are surely one song. They must be about as long, neither may be another
+/// recording of it, and either say the same words, or one say all the other does and more: then
+/// they must agree on the name before the film and singers, or both name the film.
 pub fn same_song(a: SongName, b: SongName) -> bool {
-    if a.secs == 0 || b.secs == 0 || a.key.len() == 0 || b.key.len() == 0 { return false }
+    if a.secs == 0 || b.secs == 0 || a.words.len() == 0 || b.words.len() == 0 { return false }
+    if !all_in(a.marks, b.marks) || !all_in(b.marks, a.marks) { return false }
     let apart = if a.secs > b.secs { a.secs - b.secs } else { b.secs - a.secs }
     if apart > SAME_SECS { return false }
-    if a.key == b.key { return true }
-    let film: str = if a.film.len() > 0 { a.film.clone() } else { b.film.clone() }
-    film.len() >= 4 && a.key.len() >= 5 && b.key.len() >= 5 && a.all.contains(film) && b.all.contains(film)
-        && (a.key.contains(b.key) || b.key.contains(a.key))
+    if a.words.len() > b.words.len() { return same_song(b, a) }
+    if !all_in(a.words, b.words) { return false }
+    if a.words.len() == b.words.len() { return a.words.len() > 1 || apart <= BARE_SECS }
+    if a.words.len() < 2 { return false }
+    // `a` says less. "Name | Film | Singers" beside "Name (From Film)", or one upload with a word
+    // more in front of the name, that both name the film.
+    (all_in(a.name, b.name) && all_in(b.name, a.name)) || (all_in(a.name, b.name) && a.words.len() > a.name.len())
+}
+
+/// A file's title without the "31 - " that numbering a playlist puts in front. Only for what is in
+/// the library: in a playlist's own titles a leading number may be the song's name.
+priv fn unnumbered(title: str) -> str {
+    let dash = title.find(" - ") ?? 0
+    if dash == 0 || dash > 3 { return title.clone() }
+    for c in title[0..dash].chars() {
+        let v = c.to_u64()
+        if v < 48 || v > 57 { return title.clone() }
+    }
+    let rest: str = title[dash + 3..title.len()].clone()
+    rest
 }
 
 /// A video passed over because you have its song, and the file that holds it.
@@ -94,9 +148,9 @@ pub struct Plan {
 }
 
 /// Reads the listing in `log` (lines `WAXN|id|seconds|address|file name|title`) against what you
-/// have (`[seconds, title, path, video]`), the record of downloads and the names already taken. A single
-/// video is always fetched when asked for; songs are only compared within a playlist.
-pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: bool) -> Plan {
+/// have (`[seconds, title, path, video]`), the record of downloads and the names already taken
+/// where the files will go. Songs are only compared when `compare` is set.
+pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, compare: bool) -> Plan {
     let out = Plan {}
     let known: Map<str, bool> = Map.new()
     for line in record.split("\n") {
@@ -109,8 +163,8 @@ pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: 
     for g in have {
         if g.len() < 4 { continue }
         if g[3].len() > 0 { held.insert(g[3].clone(), true) }
-        if !whole { continue }
-        names.push(song_name(g[1], num(g[0])))
+        if !compare { continue }
+        names.push(song_name(unnumbered(g[1]), num(g[0])))
         paths.push(g[2].clone())
     }
     let used: Map<str, bool> = Map.new()
@@ -124,7 +178,7 @@ pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: 
         if held.contains(id) { continue }
         let title = f[5].clone()
         for k in 6..f.len() { title.push("|${f[k]}") }
-        if whole {
+        if compare && out.had.len() < MOST_PASSED {
             let name = song_name(title, num(f[2]))
             let found = names.len()
             for k in 0..names.len() {

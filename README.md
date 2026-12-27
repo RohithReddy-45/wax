@@ -132,12 +132,14 @@ The mouse works on the tabs, rows (click again to play), the seek bar, the butto
 Press `y`, then paste a link or type a song name. You can also paste a link anywhere in the app.
 
 - `enter` downloads, `a` streams without downloading.
-- A playlist link downloads into your music folder and becomes a playlist.
+- A playlist link downloads into a folder of its own and becomes a playlist. If you keep everything
+  in one folder, set `playlist-folders=off`.
 - Downloads carry on if you close the screen.
 - Give a playlist again to fetch only what is new in it. wax passes over videos it has fetched
-  (recorded in `archive.txt`, and by the address saved inside each file), and songs you have from
-  another upload, matched by name and length. The downloads list names those; paste a song's own link
-  to fetch it anyway.
+  (recorded in `archive.txt`, and by the address saved inside each file). It also passes over a song
+  you have from another upload, when the titles agree and the lengths are within seconds; the
+  downloads list names each one. A link to a single song is always fetched, and
+  `skip-same-songs=off` turns this off.
 - If a download fails, yt-dlp's full account of the last one is in `download-error.log` in the cache
   folder.
 
@@ -179,6 +181,8 @@ One `key=value` to a line, in `~/.config/wax/config` (`%APPDATA%\wax\config` on 
 | Key | Meaning |
 |---|---|
 | `music`, `playlists` | folders |
+| `playlist-folders` | `off` saves playlist downloads straight into the music folder, default `on` |
+| `skip-same-songs` | `off` fetches playlist songs even when you have them from another upload, default `on` |
 | `theme` | `cover`, `midnight`, `catppuccin mocha`, `tokyo night`, `nord` and the rest, by name |
 | `art` | `record`, `cover`, `bars` |
 | `rows` | `cozy` (with covers) or `compact` |

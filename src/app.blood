@@ -759,7 +759,7 @@ pub fn App.download(mut a: App, url: str, whole: bool, title: str) needs { std.s
     let have: Vec<str> = []
     for t in a.lib.tracks { have.push(t.url.clone()) }
     remember_downloads(a.cfg.music, have)
-    let job = start_download(a.dirs, id, a.cfg.music, url, whole, title, words(a.cfg.ytdlp_args), held_songs(a.lib))
+    let job = start_download(a.dirs, id, a.cfg, url, whole, title, held_songs(a.lib))
     a.downloads.push(move job)
     a.say(if whole { "downloading the playlist" } else { "downloading" })
 }

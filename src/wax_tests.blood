@@ -794,19 +794,43 @@ test "songs already in the library are not fetched again" {
 
 priv fn one_song(a: str, x: u64, b: str, y: u64) -> bool { same_song(song_name(a, x), song_name(b, y)) }
 
-test "another upload of a song you have is known by its name and length" {
-    // The three that were fetched twice.
+test "another upload of a song you have is known by its title and length" {
     assert one_song("Hawayein - Lyrical Video | Jab Harry Met Sejal | Shah Rukh Khan, Anushka", 291, "Hawayein (From \"Jab Harry Met Sejal\")", 290)
-    assert one_song("Sailor Song", 212, "31 - Sailor Song", 212)
     assert one_song("Magale (From \"Baththa\")", 258, "Chellame magale song ｜ Baththa ｜ vijayasethupathi ｜ Sai abiyankar", 253)
-    // A name the uploader decorated.
     assert one_song("“Subhanallah” Full Video Song | Yeh Jawaani Hai Deewani", 249, "Subhanallah (From \"Yeh Jawaani Hai Deewani\")", 251)
-    // Different songs.
+    assert one_song("Daft Punk - Get Lucky (Official Audio)", 248, "Daft Punk - Get Lucky", 249)
+    assert one_song("Queen – Bohemian Rhapsody (Remastered)", 355, "Queen - Bohemian Rhapsody", 354)
+    assert one_song("Taylor Swift - Don't Blame Me", 236, "Taylor Swift – Don’t Blame Me (Official Video)", 236)
+    assert one_song("米津玄師 - Lemon【Official Video】", 275, "米津玄師 - Lemon", 273)
+}
+
+test "songs that only look alike are both fetched" {
+    // One artist, two songs of about the same length.
+    assert !one_song("Taylor Swift - Love Story", 236, "Taylor Swift - You Belong With Me", 232)
+    assert !one_song("Taylor Swift - Love", 236, "Taylor Swift - Love Story", 236)
+    assert !one_song("Arctic Monkeys - R U Mine?", 201, "Arctic Monkeys - Arabella", 207)
+    // A longer name is another song.
+    assert !one_song("Tum Se", 250, "Tum Se Hi", 250)
+    assert !one_song("Love", 200, "Love Story", 200)
     assert !one_song("Toofan", 223, "Toofani", 223)
+    // Another recording of the same song.
+    assert !one_song("The Weeknd - Blinding Lights", 200, "The Weeknd - Blinding Lights (Remix)", 200)
+    assert !one_song("Oorum Blood", 200, "Oorum Blood Unplugged", 200)
+    assert !one_song("Adele - Hello", 295, "Adele - Hello (Live)", 297)
+    assert !one_song("Vinaraa (Telugu)", 197, "Vinaraa (Hindi)", 197)
+    // Too far apart, too little to go on, or nothing to go on.
     assert !one_song("Toofan", 223, "Toofan", 260)
+    assert !one_song("Intro", 60, "Intro", 65)
+    assert !one_song("Hello", 295, "Adele - Hello", 295)
     assert !one_song("Sirf Tum", 200, "Tum Hi Ho", 200)
-    assert !one_song("Naal Naal Ve (From \"Baththa\")", 200, "Magale (From \"Baththa\")", 200)
-    assert !one_song("(Interlude)", 0, "(Interlude)", 0)
+    assert !one_song("Sailor Song", 0, "Sailor Song", 0)
+}
+
+test "the settings for playlists are read, and are on unless turned off" {
+    let c = parse_config("", "/home/me")
+    assert c.playlist_folders && c.skip_same
+    let off = parse_config("playlist-folders=off\nskip-same-songs=off\n", "/home/me")
+    assert !off.playlist_folders && !off.skip_same
 }
 
 test "a playlist is sorted into what to fetch, what you have and what clashes" {
@@ -828,6 +852,9 @@ test "a playlist is sorted into what to fetch, what you have and what clashes" {
     // Fetched once and since removed, with your own copy still there: the playlist gets that.
     let again = plan("WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song\n", have.clone(), "youtube bbbbbbbbbbb\n", [], true)
     assert again.had.len() == 1 && again.had[0].path == "/m/Sailor Song.opus"
+    // A number from an earlier playlist download does not hide a song.
+    let numbered: Vec<Vec<str>> = [["212", "31 - Sailor Song", "/m/31 - Sailor Song.opus", ""]]
+    assert plan("WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song\n", numbered, "", [], true).had.len() == 1
     // A single link is fetched even if you have the song; only the name is protected.
     let one = plan("WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song\n", have.clone(), "", ["Sailor Song"], false)
     assert one.had.len() == 0 && one.clashes.len() == 1
