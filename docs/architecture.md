@@ -29,6 +29,7 @@ a key or the next frame.
 | `art.blood`, `thumbs.blood`, `audio.blood` | Covers, list thumbnails, waveform and spectrum |
 | `youtube.blood` | Searching and downloading with yt-dlp |
 | `same.blood` | What in a playlist you already have, and what to fetch |
+| `update.blood` | `wax update` |
 | `remote.blood` | `wax toggle` and friends, and the saved queue |
 | `platform.blood` | What differs between Linux, macOS and Windows |
 | `config.blood`, `util.blood` | Settings, folders and small helpers |

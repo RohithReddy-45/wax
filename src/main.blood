@@ -16,7 +16,7 @@ pub struct Options {
     bad: str = ""
 }
 
-priv fn verbs() -> Vec<str> { ["toggle", "next", "prev", "stop", "status", "volume", "seek", "add", "get"] }
+priv fn verbs() -> Vec<str> { ["toggle", "next", "prev", "stop", "status", "volume", "seek", "add", "get", "update"] }
 
 pub fn parse_options(args: Vec<str>) -> Options {
     let o = Options {}
@@ -73,6 +73,7 @@ usage: wax [--dir FOLDER]        open the player (press ? for the keys)
        wax seek +10 | -10 | 90
        wax add FILE|LINK...      put on the end of the queue
        wax get LINK              download a song or a playlist
+       wax update                install the latest release over this copy
        wax --dump [--size WxH]   print one frame of the screen as text
        wax --version
 """
@@ -415,6 +416,13 @@ pub fn main() -> u8 {
         let d = find_dirs()
         make_dirs(d)
         let cfg = load_config(d, o.dir)
+        if o.verb == "update" {
+            if o.rest.len() > 0 {
+                std.sys.Stdio.eprintln("wax: update takes nothing after it")
+                return 2
+            }
+            return self_update()
+        }
         if o.verb.len() > 0 { return remote(d, cfg, o.verb, o.rest) }
 
         // Printing a frame plays nothing and fetches nothing.
