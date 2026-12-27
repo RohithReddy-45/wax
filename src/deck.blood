@@ -135,27 +135,28 @@ pub fn paint_words(mut g: terminal.Grid, a: App, r: Rect, centred: bool) {
 }
 
 /// The picture in the style chosen: a turning record, the flat cover, or the spectrum alone.
-priv fn paint_art(mut g: terminal.Grid, a: App, r: Rect) {
+priv fn paint_art(mut g: terminal.Grid, mut a: App, r: Rect) {
     if a.cfg.art == ART_BARS {
         paint_spectrum(mut g, a, r)
     } else if a.cfg.art == ART_COVER {
         let _ = paint_cover(mut g, a.theme, r, a.cover, a.aspect)
     } else {
-        paint_record(mut g, a.theme, r, a.cover, a.spin, progress_of(a), a.arm, a.aspect)
+        let progress = progress_of(a)
+        paint_record(mut g, a.theme, r, a.cover, a.spin, progress, a.arm, a.aspect, mut a.painted)
     }
 }
 
 /// Columns a picture `rows` tall needs, with room beside the record for the arm.
 priv fn art_width(a: App, rows: u64) -> u64 { rows * a.aspect / 100 + 8 }
 
-pub fn paint_deck(mut g: terminal.Grid, a: App, r: Rect) {
+pub fn paint_deck(mut g: terminal.Grid, mut a: App, r: Rect) {
     if r.w < 16 || r.h < 4 { return }
     let inner = box_at(r.x + 2, r.y, r.w - 4, r.h)
     if a.zen && r.w >= 90 && r.h >= 12 {
         // Side by side: the picture, then everything written about the song.
         let art_h = r.h - 2
         let art_w = std.num.min(art_width(a, art_h), inner.w * 55 / 100)
-        paint_art(mut g, a, box_at(inner.x, r.y + 1, art_w, art_h))
+        paint_art(mut g, mut a, box_at(inner.x, r.y + 1, art_w, art_h))
         let x = inner.x + art_w + 3
         let w = inner.w - art_w - 3
         let names = paint_names(mut g, a, box_at(x, r.y + 2, w, 3), false)
@@ -179,7 +180,7 @@ pub fn paint_deck(mut g: terminal.Grid, a: App, r: Rect) {
     let spare = room - art_h
     let top = r.y + 1 + (if spare < 4 { spare / 2 } else { 0 })
     let art_w = std.num.min(art_width(a, art_h), inner.w)
-    paint_art(mut g, a, box_at(inner.x + (inner.w - art_w) / 2, top, art_w, art_h))
+    paint_art(mut g, mut a, box_at(inner.x + (inner.w - art_w) / 2, top, art_w, art_h))
     let y = top + art_h + 1
     if y >= r.y + r.h { return }
     let names = paint_names(mut g, a, box_at(inner.x, y, inner.w, r.y + r.h - y), true)

@@ -31,7 +31,7 @@ The songs and covers in these pictures are invented, made by [scripts/demo](scri
 - **Synced lyrics** from a file beside the song, or fetched when you ask.
 - **30 themes** with a live preview, including one that follows the cover.
 - **Few keys**, mostly vim's, and the mouse works too. No Nerd Font needed.
-- **Light:** about 2% of a CPU core and 9 MB while playing.
+- **Light:** about 1% of a CPU core and 4 MB while playing in kitty, plus mpv's 2% and 65 MB.
 
 ![Full screen, with the lyrics following the song](docs/media/fullscreen.png)
 
@@ -112,6 +112,7 @@ Press `?` in the app for this list.
 | Move | | Play | | Lists | |
 |---|---|---|---|---|---|
 | `j` `k` | down, up | `space` | pause | `a` | add to queue |
+| | | | | `e` | add all that is listed |
 | `g` `G` | top, bottom | `h` `l` | seek 5 s | `A` | add to a playlist |
 | `ctrl-d` `ctrl-u` | half a page | `H` `L` | previous, next | `d` | remove, or trash (asks) |
 | `enter` | play or open | `-` `=` | volume | `J` `K` | reorder |

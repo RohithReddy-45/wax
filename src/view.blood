@@ -151,7 +151,7 @@ priv fn hints(a: App) -> Vec<(str, str)> {
         return [("enter", "play"), ("space", "pause"), ("d", "remove"), ("J K", "move"), ("H L", "prev/next"), ("z", "full screen"), ("?", "keys")]
     }
     if a.view == V_LIBRARY {
-        return [("enter", "play"), ("a", "queue"), ("A", "playlist"), ("[ ]", "group"), ("/", "filter"), ("d", "trash"), ("?", "keys")]
+        return [("enter", "play"), ("a", "queue"), ("e", "all"), ("A", "playlist"), ("[ ]", "group"), ("/", "filter"), ("d", "trash"), ("?", "keys")]
     }
     if a.view == V_LISTS {
         return [("enter", "open"), ("a", "queue all"), ("S", "save queue"), ("d", "delete"), ("?", "keys")]
@@ -251,7 +251,7 @@ priv fn keys_help() -> Vec<(str, str)> {
         ("esc", "back"), ("/", "filter"), (".", "find the playing song"), ("1 2 3 4", "switch screen"),
         ("Play", ""), ("space", "pause"), ("h l", "back, forward 5s"), ("H L", "previous, next song"), ("- =", "quieter, louder"),
         ("m", "mute"), ("s r", "shuffle, repeat"), ("z", "full screen"), ("v", "record, cover, bars"), ("t", "themes"), ("c", "covers in lists"),
-        ("Lists", ""), ("a", "add to queue"), ("A", "add to a playlist"), ("S", "save queue as playlist"), ("d", "remove or delete"),
+        ("Lists", ""), ("a", "add to queue"), ("e", "queue all shown"), ("A", "add to a playlist"), ("S", "save queue as playlist"), ("d", "remove or delete"),
         ("J K", "move the song"), ("D", "clear the queue"), ("[ ]", "songs, artists, albums"), ("u", "look for new files"),
         ("More", ""), ("y", "YouTube search or link"), ("f", "find lyrics online"), ("q", "close, music plays on"), ("Q", "stop and close"),
     ]
@@ -402,7 +402,7 @@ pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
     } else {
         paint_header(mut g, mut a, l.head)
         if l.deck.h > 0 {
-            paint_deck(mut g, a, l.deck)
+            paint_deck(mut g, mut a, l.deck)
             // A hairline between the two sides.
             if l.list.x > 0 {
                 for row in 0..l.deck.h { dot(mut g, l.list.x - 1, l.deck.y + row, 0x2502, ink(t.line, t.bg)) }

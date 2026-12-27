@@ -318,42 +318,80 @@ pub fn ring_bars(g: Geometry) -> u64 { std.num.clamp((3.14159 * g.ring_in / 11.0
 /// Steps a bar's height moves in; smaller changes are not worth a new picture.
 pub const LEVELS: u64 = 16
 
-/// Draws the spectrum round the record, one bar for each of `levels` (0 to `LEVELS - 1`) down
-/// each side from the bottom. `dirty` lists the parts inked last time, to be wiped first.
-pub fn draw_ring(mut c: Canvas, mut dirty: Vec<(u64, u64, u64, u64)>, g: Geometry, t: Theme, levels: Vec<u64>) {
-    for r in dirty {
-        for y in r.1..r.3 {
-            for x in r.0 * 4..r.2 * 4 { c.px[y * c.w * 4 + x] = 0 }
-        }
-    }
-    dirty.clear()
-    let half = levels.len()
-    if half == 0 { return }
+/// One bar of the ring round the record: the ends of its capsule, its half width and its ink.
+/// Bars 0 to `half - 1` run down the right side from the top, the rest mirror them.
+priv fn ring_bar(g: Geometry, t: Theme, half: u64, n: u64, level: u64) -> (f64, f64, f64, f64, f64, u32, u64) {
     let pi = 3.141592653589793
     let wide = std.f64.maximum(pi / half.to_f64() * g.ring_in * 0.54, 2.0)
     let tall = std.f64.maximum(g.outer - g.ring_in, wide + 1.0)
+    let k = n % half
+    let up = pi - (k.to_f64() + 0.5) / half.to_f64() * pi
+    let turn = if n < half { up } else { -up }
+    let len = wide + level.to_f64() / (LEVELS - 1).to_f64() * (tall - wide)
+    let near = g.ring_in + wide / 2.0
+    let far = std.f64.maximum(g.ring_in + len - wide / 2.0, near)
+    let dx = std.f64.sin(turn)
+    let dy = -std.f64.cos(turn)
+    (
+        g.center + dx * near, g.center + dy * near, g.center + dx * far, g.center + dy * far, wide / 2.0,
+        mix(t.accent, t.accent2, level, LEVELS - 1), 130 + level * 8,
+    )
+}
+
+/// Width of the sheet the bars are packed into.
+const SHEET: u64 = 1024
+
+/// Where one bar at one height is: its piece of the sheet, and its place on the record.
+@derive(Copy)
+pub struct Sprite {
+    sx: u64
+    sy: u64
+    w: u64
+    h: u64
+    x: u64
+    y: u64
+}
+
+/// Every bar of the ring at every height it can have, each drawn once. A frame then only says
+/// which to show, and nothing is uploaded while the music plays. The sprites are in order of bar,
+/// then height.
+pub fn ring_sheet(g: Geometry, t: Theme) -> (Canvas, Vec<Sprite>) {
+    let half = ring_bars(g)
+    let found: Vec<Sprite> = Vec.with_capacity(half * 2 * LEVELS)
+    // First where everything goes, in rows from the top.
+    let sx = 0u64
+    let sy = 0u64
+    let row = 0u64
     for n in 0..half * 2 {
-        let k = n % half
-        let level = std.num.min(levels[k], LEVELS - 1)
-        let up = pi - (k.to_f64() + 0.5) / half.to_f64() * pi
-        let turn = if n < half { up } else { -up }
-        let len = wide + level.to_f64() / (LEVELS - 1).to_f64() * (tall - wide)
-        let near = g.ring_in + wide / 2.0
-        let far = std.f64.maximum(g.ring_in + len - wide / 2.0, near)
-        let dx = std.f64.sin(turn)
-        let dy = -std.f64.cos(turn)
-        let ax = g.center + dx * near
-        let ay = g.center + dy * near
-        let bx = g.center + dx * far
-        let by = g.center + dy * far
-        let color = mix(t.accent, t.accent2, level, LEVELS - 1)
-        c.capsule(ax, ay, bx, by, wide / 2.0, color, 130 + level * 8)
-        let x0 = std.num.min(std.f64.floor(std.f64.minimum(ax, bx) - wide).to_u64(), c.w)
-        let y0 = std.num.min(std.f64.floor(std.f64.minimum(ay, by) - wide).to_u64(), c.h)
-        let x1 = std.num.min((std.f64.maximum(ax, bx) + wide + 2.0).to_u64(), c.w)
-        let y1 = std.num.min((std.f64.maximum(ay, by) + wide + 2.0).to_u64(), c.h)
-        dirty.push((x0, y0, x1, y1))
+        for level in 0..LEVELS {
+            let bar = ring_bar(g, t, half, n, level)
+            // Room for the soft edge.
+            let pad = bar.4 + 1.5
+            let x0 = std.f64.floor(std.f64.maximum(std.f64.minimum(bar.0, bar.2) - pad, 0.0)).to_u64()
+            let y0 = std.f64.floor(std.f64.maximum(std.f64.minimum(bar.1, bar.3) - pad, 0.0)).to_u64()
+            let x1 = std.num.min((std.f64.maximum(bar.0, bar.2) + pad).to_u64() + 1, g.side)
+            let y1 = std.num.min((std.f64.maximum(bar.1, bar.3) + pad).to_u64() + 1, g.side)
+            let w = x1 - x0
+            let h = y1 - y0
+            if sx + w > SHEET {
+                sx = 0
+                sy += row
+                row = 0
+            }
+            found.push(Sprite { sx, sy, w, h, x: x0, y: y0 })
+            sx += w
+            row = std.num.max(row, h)
+        }
     }
+    let sheet = canvas(SHEET, sy + row)
+    for i in 0..found.len() {
+        let at = found[i]
+        let bar = ring_bar(g, t, half, i / LEVELS, i % LEVELS)
+        let dx = at.sx.to_f64() - at.x.to_f64()
+        let dy = at.sy.to_f64() - at.y.to_f64()
+        sheet.capsule(bar.0 + dx, bar.1 + dy, bar.2 + dx, bar.3 + dy, bar.4, bar.5, bar.6)
+    }
+    (sheet, found)
 }
 
 /// The arm and its shadow at one position, trimmed to what was drawn; with where it goes.

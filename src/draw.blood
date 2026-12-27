@@ -160,10 +160,10 @@ priv fn split(c: [u32; 4], mask: u64) -> Split {
     Split { ink: mean[0], paper: mean[1], error }
 }
 
-/// Four pixels in one cell, given top left, top right, bottom left, bottom right. A cell holds
-/// two colours, so the four are divided between the two that lose least. As with `pixels`, the
-/// ground is only ever the cell's background.
-pub fn quads(mut g: terminal.Grid, x: u64, y: u64, c: [u32; 4], ground: u32) {
+/// The character, ink and paper that best show four pixels in one cell, given top left, top right,
+/// bottom left, bottom right. A cell holds two colours, so the four are divided between the two
+/// that lose least. As with `pixels`, the ground is only ever the cell's background.
+pub fn quad_cell(c: [u32; 4], ground: u32) -> (u32, u32, u32) {
     let clear = 0u64
     for i in 0..4u64 {
         if c[i] == CLEAR { clear = clear | (1 << i) }
@@ -172,16 +172,13 @@ pub fn quads(mut g: terminal.Grid, x: u64, y: u64, c: [u32; 4], ground: u32) {
         // Nothing to blend with: the see-through parts stay, the rest share one colour.
         let mask = 15 - clear
         let shown = split(c, mask)
-        dot(mut g, x, y, quadrant_code(mask), ink(shown.ink, CLEAR))
-        return
+        return (quadrant_code(mask), shown.ink, CLEAR)
     }
-    if c[0] == c[1] && c[1] == c[2] && c[2] == c[3] {
-        dot(mut g, x, y, 32, ink(c[0], c[0]))
-        return
-    }
+    if c[0] == c[1] && c[1] == c[2] && c[2] == c[3] { return (32, c[0], c[0]) }
     let best = 1u64
     let found = split(c, 1)
     for mask in 2..8u64 {
+        if found.error == 0 { break }
         let next = split(c, mask)
         if next.error < found.error {
             best = mask
@@ -189,8 +186,14 @@ pub fn quads(mut g: terminal.Grid, x: u64, y: u64, c: [u32; 4], ground: u32) {
         }
     }
     if found.ink == ground {
-        dot(mut g, x, y, quadrant_code(15 - best), ink(found.paper, found.ink))
+        (quadrant_code(15 - best), found.paper, found.ink)
     } else {
-        dot(mut g, x, y, quadrant_code(best), ink(found.ink, found.paper))
+        (quadrant_code(best), found.ink, found.paper)
     }
+}
+
+/// Four pixels in one cell.
+pub fn quads(mut g: terminal.Grid, x: u64, y: u64, c: [u32; 4], ground: u32) {
+    let cell = quad_cell(c, ground)
+    dot(mut g, x, y, cell.0, ink(cell.1, cell.2))
 }

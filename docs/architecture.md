@@ -37,7 +37,10 @@ a key or the next frame.
 
 Text is drawn in cells as usual. Pictures are uploaded to the terminal once and sit under the text;
 after that a frame only says where each goes or which part of it shows. A turning record label is one
-tall picture of the label at 48 angles, cropped to a different one each frame.
+tall picture of the label at 48 angles, cropped to a different one each frame. The ring of bars is the
+same idea: every bar at every height is on one sheet, and a frame only picks which to show.
+
+Anything that moves must not be uploaded again: the terminal pays for every byte of it.
 
 wax holds each frame back itself (synchronised output), words and pictures together.
 

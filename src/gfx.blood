@@ -48,10 +48,8 @@ pub struct Gfx {
     arm_h: u64 = 0
     arm_x: u64 = 0
     arm_y: u64 = 0
-    /// The spectrum ring, reused from frame to frame, and the heights drawn on it.
-    ring: Canvas = Canvas { w: 0, h: 0, px: [] }
-    ring_dirty: Vec<(u64, u64, u64, u64)> = []
-    ring_frame: u64 = 0
+    /// Where each bar of the spectrum ring is, on its sheet and on the record.
+    bars: Vec<Sprite> = []
 }
 
 pub fn base64(s: str) -> str {
@@ -75,14 +73,6 @@ pub fn base64(s: str) -> str {
     out
 }
 
-/// Sends the ring as it now stands. The picture stays ours, to draw the next frame on.
-pub fn Gfx.upload_ring(mut g: Gfx, version: str) needs { std.sys.Fs } {
-    let picture = std.mem.replace(mut g.ring, Canvas { w: 0, h: 0, px: [] })
-    g.ring_frame += 1
-    let _ = g.upload_kept("ring", version, picture)
-    g.ring = picture
-}
-
 /// Whether the slot holds this version already.
 pub fn Gfx.has(g: Gfx, slot: str, version: str) -> bool {
     if g.at.lookup(slot.clone()) is .Some(i) { return g.loaded[i].version == version }
@@ -97,6 +87,25 @@ pub fn Gfx.id(g: Gfx, slot: str) -> u32 {
 
 priv fn pixel_file(dir: str, id: u32) -> str { "${dir}/img-${id}.rgba" }
 
+/// Writes a picture for the terminal to read. Without the syncing that saved files get: nothing
+/// reads it until we say so, and it is thrown away after.
+priv fn write_pixels(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Truncate)?
+        // The file is closed whether or not the write worked.
+        let wrote: bool = try {
+            std.sys.Fs.write_all(fd, bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        std.sys.Fs.close(move fd)?
+        wrote
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 /// Hands the terminal a new picture for `slot`.
 pub fn Gfx.upload(mut g: Gfx, slot: str, version: str, picture: Canvas) -> u32 needs { std.sys.Fs } {
     g.upload_kept(slot, version, picture)
@@ -107,7 +116,7 @@ priv fn Gfx.upload_kept(mut g: Gfx, slot: str, version: str, picture: Canvas) ->
     g.last += 1
     let id = g.last
     let file = pixel_file(g.dir, id)
-    try { std.sys.Fs.write(file, picture.px)? } catch { std.sys.IoError { .. } => return 0 }
+    if !write_pixels(file, picture.px) { return 0 }
     g.out.push("\x1b_Ga=t,f=32,s=${picture.w},v=${picture.h},t=f,i=${id},q=2;${base64(file)}\x1b\\")
     let known: Option<u64> = g.at.lookup(slot.clone())
     if known is .Some(i) {
@@ -173,6 +182,4 @@ pub fn Gfx.reset(mut g: Gfx) needs { std.sys.Fs } {
     g.at = Map.new()
     g.shown.clear()
     g.retired.clear()
-    g.ring = Canvas { w: 0, h: 0, px: [] }
-    g.ring_dirty.clear()
 }
