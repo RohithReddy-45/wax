@@ -230,41 +230,88 @@ priv fn has_mutagen() -> bool needs { std.sys.Process } {
     run_code(["python3", "-c", "import mutagen"]) == 0 || run_code(["python", "-c", "import mutagen"]) == 0
 }
 
-/// `[whole, music folder, archive, thumbnails, address, extra arguments...]`
-priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Process } {
-    if args.len() < 5 { return 2 }
+/// The names, without extension, of the songs already in the music folder itself.
+priv fn taken_names(music: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = try { std.sys.Fs.list(music)? } catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if !audio_file(e.name) { continue }
+        let name: str = e.name[0..e.name.rfind(".") ?? e.name.len()].clone()
+        out.push(name)
+    }
+    out
+}
+
+/// `[whole, music folder, archive, thumbnails, address, songs you have, extra arguments...]`
+///
+/// Everything is saved straight into the music folder. A playlist is listed first, so that songs you
+/// have under another upload can be passed over, and a different song whose file name is taken can
+/// be saved under one of its own rather than lost.
+priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() < 6 { return 2 }
     let whole = args[0] == "1"
+    let music = args[1].clone()
     let which: str = if whole { "--yes-playlist" } else { "--no-playlist" }
     let extra: Vec<str> = []
-    for i in 5..args.len() { extra.push(args[i].clone()) }
+    for i in 6..args.len() { extra.push(args[i].clone()) }
 
-    let listing: Vec<str> = ["yt-dlp", which.clone(), "--flat-playlist", "--no-warnings", "--encoding", "utf-8", "--print", "WAXL|%(id)s|%(playlist_title|)s"]
+    let listing: Vec<str> = [
+        "yt-dlp", which.clone(), "--flat-playlist", "--no-warnings", "--encoding", "utf-8", "--print", "WAXL|%(id)s|%(playlist_title|)s",
+        "--print", "WAXN|%(id)s|%(duration|0)s|%(url,webpage_url)s|%(title)S|%(title)s",
+    ]
     for a in extra { listing.push(a.clone()) }
     listing.push("--")
     listing.push(args[4].clone())
     let _ = run_into(log, listing)
 
-    // A whole playlist gets a folder of its own. (yt-dlp rewrites a "/" that comes from a field.)
-    let folder = if whole { "%(playlist_title)s/" } else { "" }
-    let get: Vec<str> = [
-        "yt-dlp", which, "--newline", "--no-colors", "--progress", "--no-quiet", "--no-simulate", "--ignore-errors",
+    let chosen = plan(read_or_empty(log), read_list(args[5], 3), read_or_empty(args[2]), taken_names(music), whole)
+    let _ = delete_file(args[5])
+    for h in chosen.had { std.sys.Stdio.write_out("WAXD\t${h.id}\t${h.title}\t${h.path}\n") ?? () }
+
+    let base: Vec<str> = [
+        "yt-dlp", "--newline", "--no-colors", "--progress", "--no-quiet", "--no-simulate", "--ignore-errors",
         "--encoding", "utf-8", "-f", "bestaudio/best", "-x", "--embed-metadata", "--write-thumbnail", "--convert-thumbnails", "jpg",
     ]
-    if has_mutagen() { get.push("--embed-thumbnail") }
+    if has_mutagen() { base.push("--embed-thumbnail") }
     let rest: Vec<str> = [
         "--download-archive", args[2].clone(),
-        "-o", "${args[1]}/${folder}%(title)s.%(ext)s",
         "-o", "thumbnail:${args[3]}/%(id)s.%(ext)s",
         "-o", "pl_thumbnail:${args[3]}/%(id)s.%(ext)s",
         "--progress-template", "download:WAXP|%(progress._percent_str)s|%(progress._speed_str)s",
         "--print", "before_dl:WAXT|%(playlist_index|0)s|%(n_entries|0)s|%(title)s",
         "--print", "after_move:WAXF|%(filepath)s",
     ]
-    for a in rest { get.push(a.clone()) }
-    for a in extra { get.push(a.clone()) }
+    for a in rest { base.push(a.clone()) }
+    for a in extra { base.push(a.clone()) }
+
+    // Everything but what is left out, under its own name.
+    let ids: Vec<str> = []
+    for h in chosen.had { ids.push(h.id.clone()) }
+    for c in chosen.clashes { ids.push(c.0.clone()) }
+    let get = base.clone()
+    get.push(which)
+    get.push("-o")
+    get.push("${music}/%(title)s.%(ext)s")
+    if ids.len() > 0 {
+        get.push("--match-filters")
+        get.push(leave_out(ids))
+    }
     get.push("--")
     get.push(args[4].clone())
-    run_into(log, get)
+    let code = run_into(log, get)
+
+    // Then those whose names were taken, one at a time.
+    for c in chosen.clashes {
+        let one = base.clone()
+        one.push("--no-playlist")
+        one.push("-o")
+        one.push("${music}/%(title)s (%(id)s).%(ext)s")
+        one.push("--")
+        one.push(c.1.clone())
+        let got = run_into(log, one)
+        if code == 0 { code = got }
+    }
+    code
 }
 
 /// `wax __job KIND ...`. Returns the exit status, which is also the log's last line.

@@ -132,10 +132,12 @@ The mouse works on the tabs, rows (click again to play), the seek bar, the butto
 Press `y`, then paste a link or type a song name. You can also paste a link anywhere in the app.
 
 - `enter` downloads, `a` streams without downloading.
-- A playlist link downloads into its own folder and becomes a playlist.
+- A playlist link downloads into your music folder and becomes a playlist.
 - Downloads carry on if you close the screen.
-- Songs you already have are skipped, so give a playlist again to fetch only what is new in it. wax
-  knows them by `archive.txt` in the music folder and by the address saved inside each file.
+- Give a playlist again to fetch only what is new in it. wax passes over videos it has fetched
+  (recorded in `archive.txt`, and by the address saved inside each file), and songs you have from
+  another upload, matched by name and length. The downloads list names those; paste a song's own link
+  to fetch it anyway.
 - If a download fails, yt-dlp's full account of the last one is in `download-error.log` in the cache
   folder.
 

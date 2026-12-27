@@ -209,9 +209,14 @@ priv fn paint_downloads(mut g: terminal.Grid, mut a: App, r: Rect) {
     rule(mut g, r.x + 1, r.y, r.w - 2, t.line, t.bg)
     let _ = put(mut g, r.x + 3, r.y, r.w - 4, " downloads ", strong(t.soft, t.bg))
     let line = 1u64
-    let i = a.downloads.len()
-    while i > 0 && line < r.h {
-        i -= 1
+    for row in a.download_lines() {
+        if line >= r.h { break }
+        let i = row.at
+        if row.note.len() > 0 {
+            let _ = put(mut g, r.x + 4, r.y + line, if r.w > 6 { r.w - 6 } else { 1 }, row.note, ink(t.dim, t.bg))
+            line += 1
+            continue
+        }
         let done = a.downloads[i].done
         let failed = a.downloads[i].error.len() > 0
         let name = a.downloads[i].title.clone()
@@ -251,7 +256,8 @@ pub fn paint_list(mut g: terminal.Grid, mut a: App, r: Rect) {
     let body = box_at(r.x, r.y + 2, r.w, r.h - 2)
     if a.view == V_YOUTUBE {
         paint_search(mut g, mut a, box_at(r.x, r.y, r.w, 1))
-        let downloads: u64 = if a.downloads.len() > 0 && body.h >= 6 { std.num.min(a.downloads.len() + 1, std.num.max(body.h / 3, 3)) } else { 0 }
+        let lines = a.download_lines().len()
+        let downloads: u64 = if lines > 0 && body.h >= 6 { std.num.min(lines + 1, std.num.max(body.h / 2, 3)) } else { 0 }
         paint_rows(mut g, mut a, box_at(body.x, body.y, body.w, body.h - downloads))
         if downloads > 0 {
             paint_downloads(mut g, mut a, box_at(body.x, body.y + body.h - downloads, body.w, downloads))
