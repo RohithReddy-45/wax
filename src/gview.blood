@@ -198,12 +198,17 @@ priv fn top_bar(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, head: u64, cols:
     let version = "${mark}.${look(t)}"
     if !gfx.has("logo", version) { let _ = gfx.upload("logo", version, logo_picture(mark, t)) }
     a.anchors.still.push(whole(gfx.id("logo"), 1, mark, mark, 2 * cw, if row > 0 { row * ch - 1 } else { 0 }, Z_CONTROL))
-    let _ = put(mut g, 2 + (mark + cw - 1) / cw + 1, row, 4, "wax", heavy(t.text, t))
     let names = ["Queue", "Library", "Playlists", "YouTube"]
     let pad: u64 = if cols >= 76 { 3 } else { 1 }
     let total = 0u64
     for i in 0..VIEWS { total += names[i].len() + pad * 2 }
-    let start = if cols > total + 24 { (cols - total) / 2 } else if cols > total + 6 { 6 } else { 0 }
+    // The name goes after the mark when the tabs leave room for it.
+    let word = 2 + (mark + cw - 1) / cw + 1
+    let named = word + 4 + total <= cols
+    if named { let _ = put(mut g, word, row, 4, "wax", heavy(t.text, t)) }
+    let clear: u64 = if named { word + 4 } else if word - 1 + total <= cols { word - 1 } else { 0 }
+    let middle = if cols > total { (cols - total) / 2 } else { 0 }
+    let start = if cols > total + 24 && middle > clear { middle } else { clear }
     let tall = if row > 0 { ch + ch / 2 } else { ch + 2 }
     let y = if row > 0 { row * ch + ch / 2 - tall / 2 } else { 0 }
     a.anchors.still.push(pill_put(mut gfx, "tabs", 1, start * cw, y, total * cw, tall, tall / 2, 0x000000, if t.light { 28 } else { 90 }, Z_SOFT))

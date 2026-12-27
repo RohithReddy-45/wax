@@ -132,6 +132,17 @@ priv fn is_special(code: u32) -> bool {
 }
 
 /// One key press. `code` is what the key types, or a `terminal.KEY_*` value.
+/// The ordinary key for one on the keypad, which some terminals report on its own.
+pub fn plain_key(code: u32) -> u32 {
+    if code >= 57399 && code <= 57408 { return '0' + (code - 57399) }
+    match code {
+        57412 => '-',
+        57413 => '+',
+        57414 => terminal.KEY_ENTER,
+        _ => code,
+    }
+}
+
 pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
     std.sys.Env,
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc, PipeSys,

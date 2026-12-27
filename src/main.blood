@@ -142,6 +142,16 @@ priv fn words_stamp(a: App) -> str {
     "${secs_of(a.at)}.${line}"
 }
 
+/// The text of a paste. It may have arrived over several reads, so its place is in what the
+/// screen has gathered, not in what was read last.
+fn pasted(u: terminal.Screen, span: std.bytes.Span) -> str {
+    let all = u.rx.view_of()
+    let from = span.off.to_u64()
+    let to = from + span.len.to_u64()
+    if to > all.len() { return "" }
+    try { std.text.from_utf8_slice(all[from..to])? } catch { std.Malformed { .. } => "" }
+}
+
 priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Command needs {
     std.sys.Env,
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, terminal.HostSys, std.os.Libc, PipeSys, std.os.ExitCleanup,
@@ -295,7 +305,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
                 .Key { code, mods, kind, .. } => {
                     if kind != terminal.KEY_RELEASE {
                         changed = true
-                        let cmd = on_key(mut a, code, mods)
+                        let cmd = on_key(mut a, plain_key(code), mods)
                         if cmd != .None {
                             ending = cmd
                             break
@@ -310,12 +320,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
                 }
                 .Paste { span } => {
                     changed = true
-                    let from = span.off.to_u64()
-                    let to = from + span.len.to_u64()
-                    if to <= input.len() {
-                        let text: str = try { std.text.from_utf8_slice(input[from..to])? } catch { std.Malformed { .. } => "" }
-                        on_paste(mut a, text)
-                    }
+                    on_paste(mut a, pasted(u, span))
                 }
                 .Focus { gained } => {
                     a.focused = gained
@@ -326,7 +331,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
             }
         }
     }
-    send(mut h, "\x1b[?1004l\x1b[23;0t")
+    send(mut h, "\x1b[?1004l\x1b]2;\x07\x1b[23;0t")
     if can_draw {
         gfx.reset()
         send(mut h, gfx.take())

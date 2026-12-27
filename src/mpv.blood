@@ -25,6 +25,12 @@ pub struct Player {
     volume: u64 = 70
     /// Whether `volume` is the player's own or one we set, not just the starting guess.
     volume_known: bool = false
+    /// Changes are numbered, and mpv's answer carries the number. While one is unanswered,
+    /// what mpv reports about that thing is older than what is already shown.
+    asked: u64 = 0
+    wait_volume: u64 = 0
+    wait_position: u64 = 0
+    wait_mode: u64 = 0
     mute: bool = false
     loop_all: bool = false
     loop_one: bool = false
@@ -72,6 +78,13 @@ pub fn quoted(s: str) -> str {
 /// One IPC line from already-encoded JSON arguments.
 pub fn command_line(parts: Vec<str>) -> str {
     "{\"command\":[${std.text.join(parts, ",")}]}\n"
+}
+
+/// Sends a command whose effect is shown before mpv reports it, and returns its number.
+priv fn Player.ask(mut p: Player, parts: Vec<str>) -> u64 needs { std.os.Libc, PipeSys } {
+    p.asked += 1
+    p.send("{\"command\":[${std.text.join(parts, ",")}],\"request_id\":${p.asked}}\n")
+    p.asked
 }
 
 pub fn Player.send(mut p: Player, line: str) needs { std.os.Libc, PipeSys } {
@@ -134,6 +147,9 @@ pub fn Player.connect(mut p: Player, sock: str) -> bool needs { std.sys.Unix, st
         }
     }
     p.pending = []
+    p.wait_volume = 0
+    p.wait_position = 0
+    p.wait_mode = 0
     let names = [
         "pause", "playlist", "playlist-pos", "time-pos", "duration", "volume", "mute", "loop-playlist",
         "loop-file", "idle-active", "metadata", "user-data/wax/shuffled",
@@ -205,8 +221,22 @@ pub fn Player.apply(mut p: Player, line: str) -> bool {
         }
         return true
     }
+    if event.len() == 0 {
+        // The answer to a command: reports from here on include its effect.
+        let found: std.json.Value = value.get("request_id") ?? std.json.Value.Null
+        let id: i64 = found.as_i64() ?? 0
+        if id > 0 {
+            if id.to_u64() >= p.wait_volume { p.wait_volume = 0 }
+            if id.to_u64() >= p.wait_position { p.wait_position = 0 }
+            if id.to_u64() >= p.wait_mode { p.wait_mode = 0 }
+        }
+        return false
+    }
     if event != "property-change" { return false }
     let name = field_str(value, "name")
+    if p.wait_volume != 0 && (name == "volume" || name == "mute") { return false }
+    if p.wait_position != 0 && name == "time-pos" { return false }
+    if p.wait_mode != 0 && (name == "loop-playlist" || name == "loop-file" || name == "user-data/wax/shuffled") { return false }
     let data: std.json.Value = value.get("data") ?? std.json.Value.Null
     match name {
         "pause" => p.paused = as_flag(data),
@@ -301,7 +331,7 @@ pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc, PipeSys } {
 }
 
 /// Starts a player. `extra` comes from the settings file.
-pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } {
     let argv: Vec<str> = [
         "mpv", "--idle=yes", "--no-video", "--no-input-terminal", "--msg-level=all=error", "--term-osd=no", "--force-window=no", "--audio-display=no",
         "--gapless-audio=yes", "--replaygain=track", "--keep-open=no", "--ytdl-format=bestaudio/best",
@@ -309,7 +339,7 @@ pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Fs, std.
     argv.push("--input-ipc-server=${socket_path(d)}")
     argv.push("--volume=${volume}")
     for a in extra { argv.push(a.clone()) }
-    let _ = launch("${d.cache}/mpv.log", argv)
+    launch("${d.cache}/mpv.log", argv)
 }
 
 /// Connects, starting a player first if none is running.
@@ -319,11 +349,12 @@ pub fn Player.ensure(mut p: Player, d: Dirs, volume: u64, extra: Vec<str>) -> bo
     if p.connected() { return true }
     let sock = socket_path(d)
     if p.connect(sock) { return true }
-    start_mpv(d, volume, extra)
+    let pid = start_mpv(d, volume, extra)
     for _i in 0..300u64 {
         std.time.sleep(std.time.millis(20))
         if p.connect(sock) { return true }
     }
+    if pid > 1 { stop_tree(pid) }
     false
 }
 
@@ -357,9 +388,10 @@ pub fn Player.next(mut p: Player) needs { std.os.Libc, PipeSys } {
 /// Back to the start of this song, or to the one before if it has only just begun.
 pub fn Player.previous(mut p: Player) needs { std.os.Libc, PipeSys } {
     if p.pos > 3.0 || (p.index == 0 && !p.loop_all) {
-        p.seek_to(0.0)
+        if !p.has_current { return }
+        p.wait_position = p.ask([quoted("seek"), "0", quoted("absolute+exact")])
         // So that a second press straight after goes to the song before.
-        if p.has_current { p.pos = 0.0 }
+        p.pos = 0.0
     } else {
         p.command([quoted("playlist-prev"), quoted("weak")])
     }
@@ -375,42 +407,38 @@ pub fn Player.seek_to(mut p: Player, at: f64) needs { std.os.Libc, PipeSys } {
     p.command([quoted("seek"), "${secs_of(at)}", quoted("absolute+exact")])
 }
 
+// What these change is shown at once, so that the next press counts from it.
+
 pub fn Player.louder(mut p: Player, by: i64) needs { std.os.Libc, PipeSys } {
     let now = std.num.clamp(p.volume.to_i64() + by, 0, 130)
-    p.set("volume", "${now}")
-    // Not waiting to hear it back: the next press counts from here.
+    p.wait_volume = p.ask([quoted("set_property"), quoted("volume"), "${now}"])
     p.volume = now.to_u64()
     p.volume_known = true
     if p.mute {
-        p.set("mute", "false")
+        p.wait_volume = p.ask([quoted("set_property"), quoted("mute"), "false"])
         p.mute = false
     }
 }
 
 pub fn Player.toggle_mute(mut p: Player) needs { std.os.Libc, PipeSys } {
-    p.command([quoted("cycle"), quoted("mute")])
+    p.wait_volume = p.ask([quoted("cycle"), quoted("mute")])
+    p.mute = !p.mute
 }
 
 /// Off, then the whole queue, then this song.
 pub fn Player.cycle_repeat(mut p: Player) needs { std.os.Libc, PipeSys } {
-    if p.loop_one {
-        p.set("loop-file", quoted("no"))
-        p.set("loop-playlist", quoted("no"))
-    } else if p.loop_all {
-        p.set("loop-playlist", quoted("no"))
-        p.set("loop-file", quoted("inf"))
-    } else {
-        p.set("loop-playlist", quoted("inf"))
-    }
+    let one = !p.loop_one && p.loop_all
+    let all = !p.loop_one && !p.loop_all
+    let _ = p.ask([quoted("set_property"), quoted("loop-file"), quoted(if one { "inf" } else { "no" })])
+    p.wait_mode = p.ask([quoted("set_property"), quoted("loop-playlist"), quoted(if all { "inf" } else { "no" })])
+    p.loop_one = one
+    p.loop_all = all
 }
 
 pub fn Player.toggle_shuffle(mut p: Player) needs { std.os.Libc, PipeSys } {
-    if p.shuffled {
-        p.command([quoted("playlist-unshuffle")])
-    } else {
-        p.command([quoted("playlist-shuffle")])
-    }
-    p.set("user-data/wax/shuffled", if p.shuffled { "false" } else { "true" })
+    let _ = p.ask([quoted(if p.shuffled { "playlist-unshuffle" } else { "playlist-shuffle" })])
+    p.wait_mode = p.ask([quoted("set_property"), quoted("user-data/wax/shuffled"), if p.shuffled { "false" } else { "true" }])
+    p.shuffled = !p.shuffled
 }
 
 pub fn Player.remove(mut p: Player, at: u64) needs { std.os.Libc, PipeSys } {

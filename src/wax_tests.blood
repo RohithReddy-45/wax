@@ -689,3 +689,69 @@ test "a job's tools write to its log" {
         let _ = delete_file(log)
     }
 }
+
+test "a paste that arrives in two pieces is still whole" {
+    let u = screen(80, 24)
+    let got = ""
+    for piece in ["j\x1b[200~", "https://youtu.be/IdByOJh71Ik\x1b[201~"] {
+        let bytes: [u8] = piece
+        u.keys_from_start()
+        loop {
+            match u.read_event(bytes) {
+                .None => break,
+                .Paste { span } => { got = pasted(u, span) },
+                _ => {},
+            }
+        }
+    }
+    assert got == "https://youtu.be/IdByOJh71Ik"
+}
+
+test "a late report of an earlier press does not undo a later one" {
+    provide { std.os.Libc, PipeSys } {
+        let p = Player {}
+        p.louder(5)
+        p.louder(5)
+        assert p.volume == 80
+        let stale = "{\"event\":\"property-change\",\"name\":\"volume\",\"data\":75}"
+        assert !p.apply(stale)
+        assert !p.apply("{\"request_id\":1,\"error\":\"success\"}")
+        assert !p.apply(stale)
+        assert p.volume == 80
+        assert !p.apply("{\"request_id\":2,\"error\":\"success\"}")
+        assert p.apply("{\"event\":\"property-change\",\"name\":\"volume\",\"data\":60}") && p.volume == 60
+        // The same for going back: an old position must not hide that the song restarted.
+        p.has_current = true
+        p.pos = 47.0
+        p.previous()
+        let _ = p.apply("{\"event\":\"property-change\",\"name\":\"time-pos\",\"data\":47.2}")
+        assert p.pos == 0.0
+    }
+}
+
+test "keypad keys work like the others" {
+    assert plain_key(57400) == '1' && plain_key(57414) == terminal.KEY_ENTER && plain_key('j') == 'j'
+}
+
+test "the tabs never cover the name in a narrow window" {
+    provide { std.sys.Host, std.os.Libc, PipeSys } {
+        for cell in [(8u64, 16u64), (9, 20), (11, 24), (7, 15)] {
+            let a = picture_app()
+            let gfx = pictures()
+            gfx.cell_w = cell.0
+            gfx.cell_h = cell.1
+            for cols in [50u64, 56, 60, 61, 66, 76, 100] {
+                let u = screen(cols, 20)
+                paint_pictures(mut u.grid, mut a, mut gfx, cols, 20)
+                let head = ""
+                for row in 0..2u64 {
+                    for col in 0..cols { head.push(terminal.cell_text(u.grid, col, row)) }
+                }
+                assert head.contains("Queue") && head.contains("YouTube")
+                // No tab has a "w" in it: any one there is the name, which must be whole.
+                if head.contains("w") { assert head.contains("wax ") }
+            }
+            gfx.reset()
+        }
+    }
+}
