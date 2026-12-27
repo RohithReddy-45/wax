@@ -490,8 +490,11 @@ priv fn picture_app() -> App {
     a
 }
 
-priv fn pictures() -> Gfx needs { std.sys.Fs } {
-    let dir = "/tmp/wax-tests-gfx"
+/// A place for a test's own files, wherever the tests run.
+priv fn scratch(name: str) -> str needs { std.sys.Env } { "${portable(env_or("TEMP", "/tmp"))}/${name}" }
+
+priv fn pictures() -> Gfx needs { std.sys.Env, std.sys.Fs } {
+    let dir = scratch("wax-tests-gfx")
     try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => {} }
     Gfx { dir, cell_w: 9, cell_h: 19 }
 }
@@ -585,7 +588,9 @@ test "themes preview as you move and go back if you back out" {
 
 test "a program started on its own writes to its log" {
     provide { std.sys.Host } {
-        let log = "/tmp/wax-tests-spawn.log"
+        // Needs a shell to start.
+        if on_windows() { return }
+        let log = scratch("wax-tests-spawn.log")
         let _ = delete_file(log)
         assert spawn_alone(log, ["sh", "-c", "echo out; echo err >&2"]) > 1
         for _i in 0..100u64 {
@@ -599,7 +604,7 @@ test "a program started on its own writes to its log" {
 
 test "a job's list of files survives spaces, bars and quotes" {
     provide { std.sys.Host } {
-        let path = "/tmp/wax-tests-list"
+        let path = scratch("wax-tests-list")
         assert write_list(path, [["a b", "c|d"], ["\"e\"", ""]])
         let back = read_list(path, 2)
         assert back.len() == 2
@@ -681,7 +686,8 @@ test "a download's error says what matters first" {
 
 test "a job's tools write to its log" {
     provide { std.sys.Host } {
-        let log = "/tmp/wax-tests-job.log"
+        if on_windows() { return }
+        let log = scratch("wax-tests-job.log")
         let _ = write_file(log, "before\n")
         assert run_into(log, ["sh", "-c", "echo out; echo err >&2"]) == 0
         let text = read_or_empty(log)

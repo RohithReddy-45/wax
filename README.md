@@ -1,36 +1,109 @@
 # wax
 
-A music player for the terminal that looks like a desktop one. A record spins
-with the cover as its label and the spectrum ringing it, lists show covers, the
-seek bar is the song's own waveform, and the backdrop takes its colours from
-what is playing. It needs no Nerd Font.
+A music player for the terminal that looks like a desktop one. A record spins with the cover as its
+label and the spectrum ringing it, lists show covers, the seek bar is the song's own waveform, and
+the backdrop takes its colours from what is playing.
 
-That screen is drawn with real images, using kitty's graphics protocol. It is
-tested in kitty; Ghostty and WezTerm speak the same protocol but are untested,
-and only kitty draws the large titles. Other terminals, tmux and ssh get a text
-screen with a block-character record. `WAX_PLAIN=1 wax` asks for that one.
+> [!WARNING]
+> **wax is early alpha, and so is the language it is built with.** Expect bugs, rough edges and
+> breaking changes.
+>
+> - [Blood](https://github.com/anomalyco/blood) describes itself as early pre-alpha, with no backward
+>   compatibility before 1.0 and known gaps in its ownership checker. A newer Blood release may not
+>   build wax.
+> - wax can move your music files to the trash. Read the confirmation before pressing `y`.
+> - It comes with no warranty (see the [license](LICENSE)).
 
-Written in [Blood](https://github.com/anomalyco/blood). Early software, and Blood
-is pre-alpha, so a toolchain update can break the build.
+[![wax playing a song: library, queue, full screen and themes](docs/media/wax.webp)](docs/media/wax.mp4)
 
-## Needs
+The songs and covers in these pictures are invented, made by [scripts/demo](scripts/demo).
 
-- `mpv`, `ffmpeg`, `yt-dlp`, `curl`
-- Optional: `python-mutagen` (puts covers inside downloaded files), `mpv-mpris`
-  (media keys and bar widgets)
+## Features
 
-## Build and run
+- **A real picture screen** in [kitty](https://sw.kovidgoyal.net/kitty/): a turning record, rounded
+  cards, cover thumbnails, large titles and a waveform you can click to seek. Ghostty shows the same
+  screen, without the large titles.
+- **A text screen everywhere else** (other terminals, tmux, ssh), with a block-character record.
+- **YouTube:** search or paste a link, then download a song or a whole playlist, or stream it.
+- **Music keeps playing** after you close the screen, with commands for key bindings and scripts.
+- **Library** by song, artist, album or newest, with a filter that ignores accents.
+- **Playlists** as ordinary `.m3u` files, shared with MPD clients.
+- **Synced lyrics** from a file beside the song, or fetched when you ask.
+- **30 themes** with a live preview, including one that follows the cover.
+- **Few keys**, mostly vim's, and the mouse works too. No Nerd Font needed.
+- **Light:** about 2% of a CPU core and 9 MB while playing.
+
+![Full screen, with the lyrics following the song](docs/media/fullscreen.png)
+
+## Install
+
+wax plays through [mpv](https://mpv.io), reads and draws with [ffmpeg](https://ffmpeg.org) and
+downloads with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Install those first:
+
+| System | Command |
+|---|---|
+| Arch | `sudo pacman -S mpv ffmpeg yt-dlp curl` |
+| Debian, Ubuntu | `sudo apt install mpv ffmpeg yt-dlp curl` |
+| Fedora | `sudo dnf install mpv ffmpeg yt-dlp curl` |
+| macOS | `brew install mpv ffmpeg yt-dlp` |
+| Windows | `winget install shinchiro.mpv Gyan.FFmpeg yt-dlp.yt-dlp`, and make sure `mpv.exe` is on your PATH |
+
+YouTube changes often, so a distribution's `yt-dlp` may be too old to download. If downloads fail,
+install a current one.
+
+Then, on Linux (x86-64 or arm64) or a Mac with Apple silicon:
 
 ```sh
-blood pkg fetch
-blood build --release -o wax
-ln -s "$PWD/wax" ~/.local/bin/wax
-wax                      # or: wax --dir ~/some/folder
+curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/wax/main/install.sh | sh
 ```
 
-Your music folder is read from `~/.config/wax/config`, then MPD's
-`mpd.conf`, then the desktop's music folder. With MPD, wax also uses its
-playlist folder, so rmpc and wax see the same playlists.
+It downloads the latest release, verifies its checksum and puts `wax` in `~/.local/bin`. Read
+[install.sh](install.sh) first if you prefer, or download an archive from the
+[releases page](https://github.com/RohithReddy-45/wax/releases) yourself.
+
+On Windows (x86-64), in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/RohithReddy-45/wax/main/install.ps1 | iex
+```
+
+It verifies the checksum, puts `wax.exe` in `%LOCALAPPDATA%\Programs\wax` and adds that folder to
+your PATH. Windows may warn about the program because it is not signed.
+
+**Update** by running the same command again. **Uninstall** with
+`curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/wax/main/uninstall.sh | sh`, or on
+Windows `irm https://raw.githubusercontent.com/RohithReddy-45/wax/main/uninstall.ps1 | iex`. Your
+settings are kept, and music and playlists are never touched.
+
+Optional: `python-mutagen` puts covers inside downloaded files, and `mpv-mpris` gives media keys and
+bar widgets on Linux.
+
+### Build from source
+
+You need Blood 0.0.23 and Clang 16 or newer.
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.23
+export PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/RohithReddy-45/wax
+cd wax
+blood pkg fetch                      # downloads the packages it uses, once
+blood build wax.main --release -o wax
+```
+
+## Usage
+
+```sh
+wax                          # open the player
+wax --dir ~/some/folder      # with another music folder
+WAX_PLAIN=1 wax              # the text screen, even in kitty
+wax --dump --size 120x34     # print one frame as text and exit
+```
+
+Your music folder is read from the settings, then MPD's `mpd.conf`, then the desktop's music folder.
+With MPD, wax also uses its playlist folder, so both see the same playlists.
 
 ## Keys
 
@@ -48,35 +121,23 @@ Press `?` in the app for this list.
 | `.` | find playing | `v` | record, cover, bars | `u` | rescan |
 | `t` | themes | `c` | rows with or without covers | | |
 
-`y` searches YouTube or takes a link. `f` fetches lyrics. `q` closes the screen
-and leaves the music playing; `Q` stops it.
+`y` searches YouTube or takes a link. `f` fetches lyrics. `q` closes the screen and leaves the music
+playing; `Q` stops it.
 
-The mouse works too: tabs, rows (click again to play), the seek bar, the buttons
-and the volume.
-
-## macOS and Windows
-
-Both builds are made on Linux with `scripts/dist.sh`. They need the same
-programs on the search path, and they are young: Linux is where wax gets used.
-
-On macOS, Ghostty gets the picture screen; iTerm2 and Terminal.app get the text
-one. On Windows every terminal gets the text screen. Settings are in
-`%APPDATA%\wax\config`, logs in `%LOCALAPPDATA%\wax\cache`.
-
-The old Windows console (not Windows Terminal) and the Linux console have fonts
-with fewer shapes, so wax draws them a plainer record and icons.
+The mouse works on the tabs, rows (click again to play), the seek bar, the buttons and the volume.
 
 ## Getting music
 
-Press `y`, then paste a link or type a song name. You can also paste a link
-anywhere in the app.
+Press `y`, then paste a link or type a song name. You can also paste a link anywhere in the app.
 
 - `enter` downloads, `a` streams without downloading.
 - A playlist link downloads into its own folder and becomes a playlist.
-- Downloads carry on if you close the screen. Songs already fetched are skipped
-  (recorded in `archive.txt` in the music folder).
-- If a download fails, yt-dlp's full account of the last one is in
-  `download-error.log` in the cache folder (`~/.cache/wax`).
+- Downloads carry on if you close the screen. Songs already fetched are skipped (recorded in
+  `archive.txt` in the music folder).
+- If a download fails, yt-dlp's full account of the last one is in `download-error.log` in the cache
+  folder.
+
+Download only what you have the right to, and follow the terms of the site you take it from.
 
 ## From scripts and key bindings
 
@@ -86,23 +147,35 @@ wax volume +5        wax seek -10
 wax add FILE|LINK    wax get LINK
 ```
 
-For niri, inside `binds { }`:
-
 ```kdl
+// niri, inside binds { }
 XF86AudioPlay { spawn "wax" "toggle"; }
 XF86AudioNext { spawn "wax" "next"; }
 XF86AudioPrev { spawn "wax" "prev"; }
 ```
 
+```conf
+# Hyprland
+bindl = , XF86AudioPlay, exec, wax toggle
+```
+
+## Themes
+
+`cover` follows the artwork. The rest: midnight, Catppuccin (Mocha, Macchiato, Frappé, Latte), Tokyo
+Night, Storm and Day, Gruvbox dark and light, Rosé Pine, Moon and Dawn, Nord, Dracula, One Dark,
+Solarized dark and light, Everforest, Kanagawa, Monokai Pro, Ayu Mirage and Dark, GitHub Dark and
+Light, Synthwave '84, Night Owl, Material Ocean and paper. Press `t` to preview them.
+
+![The theme list over the queue](docs/media/themes.png)
+
 ## Settings
 
-`~/.config/wax/config`, one `key=value` per line. Press `t` to pick a theme with
-a live preview.
+One `key=value` to a line, in `~/.config/wax/config` (`%APPDATA%\wax\config` on Windows).
 
 | Key | Meaning |
 |---|---|
 | `music`, `playlists` | folders |
-| `theme` | `cover` (follows the artwork), `midnight`, `catppuccin mocha`, `tokyo night`, `gruvbox dark`, `rose pine`, `nord`, `dracula` and 22 more |
+| `theme` | `cover`, `midnight`, `catppuccin mocha`, `tokyo night`, `nord` and the rest, by name |
 | `art` | `record`, `cover`, `bars` |
 | `rows` | `cozy` (with covers) or `compact` |
 | `fps` | frames a second while something moves, default 10 |
@@ -111,18 +184,56 @@ a live preview.
 | `glyphs` | `plain` or `full`, if wax guesses wrong which characters your screen can show |
 | `mpv-args`, `ytdlp-args` | extra arguments, e.g. `ytdlp-args=--cookies-from-browser firefox` if YouTube asks you to sign in |
 
-While open, wax sets the window's background to the theme's, so no frame of
-another colour shows round the edges.
+While open, wax sets the window's background to the theme's, so no frame of another colour shows
+round the edges.
 
-## Cost
+## Terminals
 
-Measured on a laptop in a 150x34 kitty window: paused, next to nothing. Playing,
-wax used about 2% of a core and 9 MB, and kitty about 3% to draw it. Full screen,
-about 3% and 14 MB, and 5%. `fps=5` roughly halves the drawing; `art=cover`
-stops the record.
+| Terminal | Screen |
+|---|---|
+| kitty | Pictures and large titles |
+| Ghostty | Pictures |
+| WezTerm | Pictures, by the same protocol, not tried |
+| iTerm2, Terminal.app, Windows Terminal, tmux, ssh and the rest | Text |
+| The old Windows console and the Linux console | Text, with a plainer record and icons to suit their fonts |
+
+![The text screen](docs/media/text-screen.png)
+
+## Platform support
+
+| System | State |
+|---|---|
+| Linux x86-64 | Developed and used on an Arch-based desktop with kitty |
+| Linux arm64 | Cross-compiled; its tests run in CI on GitHub's ARM runners. Not tried on a desktop |
+| macOS (Apple silicon) | Preview. Tried on a virtual Mac running macOS 26 in Ghostty, iTerm2 and Terminal.app. Not tried in kitty |
+| Windows 10/11 x86-64 | Preview. Tried on Windows Server 2022 in Windows Terminal and the old console, not yet on Windows 10 or 11 |
+| Intel Macs | Not supported: Blood's standard library does not build for them |
+
+On macOS and Windows nobody has yet listened to the sound, and downloading from YouTube is
+unconfirmed: the test machines were blocked by YouTube, though searching worked. Reports from both
+are very welcome.
 
 ## What goes over the network
 
-YouTube, when you search, download or stream, and for the cover of a song that
-was downloaded from there and has none of its own, once it shows in a list or plays. lrclib.net gets the title, artist and length
-only when you press `f`.
+YouTube, when you search, download or stream, and for the cover of a song that was downloaded from
+there and has none of its own. lrclib.net gets the title, artist and length only when you press `f`.
+wax has no telemetry.
+
+## Building for other systems
+
+From a Linux machine, with `zig` and `llvm-dlltool` installed:
+
+```sh
+scripts/dist.sh                 # everything, into dist/
+scripts/dist.sh linux-x64       # one target
+```
+
+## Contributing
+
+Bug reports, platform testing, themes and fixes are all welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md); [docs/architecture.md](docs/architecture.md) explains how the
+code is laid out.
+
+## License
+
+[MIT](LICENSE)
