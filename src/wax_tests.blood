@@ -842,3 +842,16 @@ test "songs passed over are read from the log and listed under the download" {
     let lines = a.download_lines()
     assert lines.len() == 2 && lines[1].note == "you have it: Sailor | Song"
 }
+
+test "the file's name is matched too, and a few missing videos are not a failed download" {
+    let lib = Library { root: "/m" }
+    lib.tracks.push(Track { path: "/m/Chellame magale song ｜ Baththa ｜ x.opus", title: "Chellame magale song", secs: 253 })
+    let p = plan("WAXN|aaaaaaaaaaa|258|u/a|Magale|Magale (From \"Baththa\")\n", held_songs(lib), "", [], true)
+    assert p.had.len() == 1
+    let j = Download { log: "x" }
+    assert j.read_log("WAXF|/m/One.opus\nERROR: [youtube] zz: Video unavailable\nERROR: [youtube] yy: Video unavailable\n\nWAXEXIT 1\n")
+    assert j.outcome() == "saved 1 song, 2 unavailable"
+    let none = Download { log: "y" }
+    assert none.read_log("ERROR: [youtube] zz: Video unavailable\n\nWAXEXIT 1\n")
+    assert none.outcome() == "Video unavailable"
+}

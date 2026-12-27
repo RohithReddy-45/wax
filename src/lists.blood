@@ -232,14 +232,7 @@ priv fn paint_downloads(mut g: terminal.Grid, mut a: App, r: Rect) {
         let x = r.x + left
         let room = if r.x + r.w > x + 1 { r.x + r.w - x - 1 } else { 0 }
         if done {
-            let saved = a.downloads[i].saved
-            let note: str = if failed {
-                a.downloads[i].error.clone()
-            } else if saved == 0 {
-                "already in your library"
-            } else {
-                "saved ${count_of(saved, "song")}"
-            }
+            let note = a.downloads[i].outcome()
             let _ = put(mut g, x, y, room, note, ink(if failed { t.bad } else { t.dim }, t.bg))
         } else if room > 14 {
             meter(mut g, t, x, y, room - 7, a.downloads[i].percent * 10, t.bg)

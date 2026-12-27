@@ -539,8 +539,7 @@ priv fn paint_fetching(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, 
         let x = r.x + left
         let room = if r.x + r.w > x + 3 { r.x + r.w - x - 3 } else { 0 }
         if done {
-            let saved = a.downloads[i].saved
-            let note: str = if failed { a.downloads[i].error.clone() } else if saved == 0 { "already in your library" } else { "saved ${count_of(saved, "song")}" }
+            let note = a.downloads[i].outcome()
             let _ = put(mut g, x, row, room, note, plain(if failed { t.bad } else { t.dim }, t))
         } else if room > 10 {
             let bar = (room - 6) * cw
