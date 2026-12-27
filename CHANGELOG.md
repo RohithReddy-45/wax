@@ -2,6 +2,7 @@
 
 ## 0.1.2 (2026-12-28)
 
+- `wax update` installs the latest release over the copy you ran, after checking the download.
 - A playlist song you already have from another upload is not fetched again, when the titles agree
   and the lengths are within seconds. The downloads list names each one. `skip-same-songs=off` turns
   this off.

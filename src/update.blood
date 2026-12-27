@@ -1,0 +1,136 @@
+/// `wax update`: puts the latest release over the copy that is running.
+namespace wax
+
+pub const REPO: str = "RohithReddy-45/wax"
+
+/// Run by `sh`, with this program as the shell's parent. It finds the newest release and, if that
+/// is newer, hands over to `install.sh`, which checks the download before replacing anything.
+/// The `WAX_*_URL` variables let a test serve a pretend release.
+priv const UPDATE: str = r#"
+set -eu
+current=$1 repo=$2
+die() { echo "wax update: $*" >&2; exit 1; }
+fetch() {
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+  else die "needs curl or wget"
+  fi
+}
+# Is version $1 later than version $2?
+later() {
+  a=$1 b=$2
+  for part in 1 2 3; do
+    x=${a%%.*} y=${b%%.*}
+    [ "$x" -gt "$y" ] && return 0
+    [ "$x" -lt "$y" ] && return 1
+    a=${a#*.} b=${b#*.}
+  done
+  return 1
+}
+
+# Where the running program is, so that copy is the one replaced.
+self=$(readlink "/proc/$PPID/exe" 2>/dev/null || ps -p "$PPID" -o comm=)
+case $self in */*) ;; *) self=$(command -v "$self") || die "cannot tell where wax is installed" ;; esac
+dir=$(cd "$(dirname "$self")" && pwd)
+
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp:?}"' EXIT
+fetch "${WAX_API_URL:-https://api.github.com/repos/$repo/releases/latest}" "$tmp/latest" || die "could not ask GitHub for the latest release"
+latest=
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in *'"tag_name"'*) latest=${line#*\"tag_name\"*:*\"} latest=${latest%%\"*} ;; esac
+done <"$tmp/latest"
+case $latest in v[0-9]*.[0-9]*.[0-9]*) ;; *) die "GitHub did not name a release" ;; esac
+if ! later "${latest#v}" "$current"; then
+  echo "wax $current is up to date"
+  exit 0
+fi
+
+[ -w "$dir" ] || die "cannot write to $dir; update it the way you installed it"
+echo "updating wax $current to ${latest#v} in $dir"
+fetch "${WAX_RAW_URL:-https://raw.githubusercontent.com/$repo/main/install.sh}" "$tmp/install.sh" || die "could not download the installer"
+WAX_VERSION=$latest WAX_BIN_DIR=$dir sh "$tmp/install.sh"
+echo "run 'wax stop' once, so that the player restarts with the new version"
+"#
+
+/// The same on Windows, run by PowerShell from a file. `install.ps1` can replace a running program.
+priv const UPDATE_WINDOWS: str = r#"
+param([string]$current, [string]$repo)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+function Stop-Update([string]$why) { [Console]::Error.WriteLine("wax update: $why"); exit 1 }
+
+# Where the running program is, so that copy is the one replaced.
+$parent = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+$self = (Get-Process -Id $parent).Path
+if (-not $self) { Stop-Update 'cannot tell where wax is installed' }
+$dir = Split-Path -Parent $self
+
+$api = if ($env:WAX_API_URL) { $env:WAX_API_URL } else { "https://api.github.com/repos/$repo/releases/latest" }
+try { $latest = (Invoke-RestMethod -UseBasicParsing -Uri $api -Headers @{ 'User-Agent' = 'wax' }).tag_name }
+catch { Stop-Update 'could not ask GitHub for the latest release' }
+if ($latest -notmatch '^v\d+\.\d+\.\d+$') { Stop-Update 'GitHub did not name a release' }
+if ([version]$latest.Substring(1) -le [version]$current) {
+    Write-Host "wax $current is up to date"
+    exit 0
+}
+
+Write-Host "updating wax $current to $($latest.Substring(1)) in $dir"
+$raw = if ($env:WAX_RAW_URL) { $env:WAX_RAW_URL } else { "https://raw.githubusercontent.com/$repo/main/install.ps1" }
+$installer = Join-Path ([IO.Path]::GetTempPath()) "wax-install-$PID.ps1"
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri $raw -OutFile $installer
+    $env:WAX_VERSION = $latest
+    $env:WAX_BIN_DIR = $dir
+    & $installer
+}
+catch { Stop-Update "$_" }
+finally { Remove-Item -Force $installer -ErrorAction SilentlyContinue }
+Write-Host "run 'wax stop' once, so that the player restarts with the new version"
+exit 0
+"#
+
+/// Runs `cmd` with its output going straight to the terminal, and gives back its exit status.
+priv fn hand_over(mut cmd: std.sys.Command) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(out) => match out.status {
+            .Code { code } => code,
+            _ => 1,
+        },
+        .Err(_) => {
+            std.sys.Stdio.eprintln("wax update: could not run the update script")
+            1
+        }
+    }
+}
+
+priv fn update_windows() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let script = "${portable(std.sys.temp_dir())}/wax-update-${std.perf.now_ns()}.ps1"
+    try {
+        std.sys.write_text(script, UPDATE_WINDOWS)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("wax update: could not write ${script}")
+            return 1
+        }
+    }
+    let cmd = std.sys.command("powershell")
+    for arg in ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.clone(), VERSION, REPO] {
+        std.sys.arg(mut cmd, arg)
+    }
+    let status = hand_over(mut cmd)
+    let _ = try std.sys.Fs.remove(script)
+    status
+}
+
+/// Returns the exit status for the program.
+pub fn self_update() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    if on_windows() { return update_windows() }
+    let cmd = std.sys.command("sh")
+    for arg in ["-c", UPDATE, "wax-update", VERSION, REPO] { std.sys.arg(mut cmd, arg) }
+    hand_over(mut cmd)
+}

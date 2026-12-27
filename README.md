@@ -70,7 +70,8 @@ irm https://raw.githubusercontent.com/RohithReddy-45/wax/main/install.ps1 | iex
 It verifies the checksum, puts `wax.exe` in `%LOCALAPPDATA%\Programs\wax` and adds that folder to
 your PATH. Windows may warn about the program because it is not signed.
 
-**Update** by running the same command again. **Uninstall** with
+**Update** with `wax update`, then `wax stop` once so the player restarts. (0.1.0 and 0.1.1 have no
+`update` command: run the install command again.) **Uninstall** with
 `curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/wax/main/uninstall.sh | sh`, or on
 Windows `irm https://raw.githubusercontent.com/RohithReddy-45/wax/main/uninstall.ps1 | iex`. Your
 settings are kept, and music and playlists are never touched.
@@ -151,6 +152,7 @@ Download only what you have the right to, and follow the terms of the site you t
 wax toggle | next | prev | stop | status
 wax volume +5        wax seek -10
 wax add FILE|LINK    wax get LINK
+wax update
 ```
 
 ```kdl
@@ -225,6 +227,7 @@ are very welcome.
 
 YouTube, when you search, download or stream, and for the cover of a song that was downloaded from
 there and has none of its own. lrclib.net gets the title, artist and length only when you press `f`.
+GitHub is asked for the latest release only when you run `wax update`.
 wax has no telemetry.
 
 ## Building for other systems

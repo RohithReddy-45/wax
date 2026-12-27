@@ -23,6 +23,17 @@ try {
     Expect ($LASTEXITCODE -eq 0 -and $frame -match 'library') 'a frame prints'
     & $exe status; Expect ($LASTEXITCODE -eq 0) 'status answers with no player'
 
+    # A pretend newer release. The program replaces itself while it is running.
+    Copy-Item "$repo\install.ps1" "$release\install.ps1"
+    '{"tag_name": "v99.0.0"}' | Set-Content "$release\newer.json"
+    $env:WAX_API_URL = 'http://127.0.0.1:8000/newer.json'
+    $env:WAX_RAW_URL = 'http://127.0.0.1:8000/install.ps1'
+    $said = & $exe update *>&1 | Out-String
+    Write-Host $said
+    Expect ($LASTEXITCODE -eq 0 -and $said -match 'to 99\.0\.0') 'update finds the newer release'
+    Expect ($said -match 'installed wax' -and (Test-Path $exe)) 'update replaced the running program'
+    & $exe --version; Expect ($LASTEXITCODE -eq 0) 'the new copy runs'
+
     # A download that does not match its checksum changes nothing.
     Add-Content "$release\wax-windows-x64.zip" 'junk'
     $hash = (Get-FileHash $exe).Hash
