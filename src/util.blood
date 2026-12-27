@@ -31,7 +31,6 @@ pub struct Dirs {
 
 pub fn find_dirs() -> Dirs needs { std.sys.Env } {
     let home = home_dir()
-    let user = env_or("USER", env_or("USERNAME", "user"))
     if on_windows() {
         let local = portable(env_or("LOCALAPPDATA", "${home}/AppData/Local"))
         let roaming = portable(env_or("APPDATA", "${home}/AppData/Roaming"))
@@ -50,7 +49,9 @@ pub fn find_dirs() -> Dirs needs { std.sys.Env } {
         cache: xdg_or("XDG_CACHE_HOME", "${home}/.cache/wax"),
         config: xdg_or("XDG_CONFIG_HOME", "${home}/.config/wax"),
         data: xdg_or("XDG_DATA_HOME", "${home}/.local/share/wax"),
-        run: xdg_or("XDG_RUNTIME_DIR", "/tmp/wax-${user}"),
+        // Without a private runtime folder (macOS), one of our own: a name in /tmp is one
+        // that anybody else on the machine could have taken first.
+        run: xdg_or("XDG_RUNTIME_DIR", "${home}/.cache/wax/run"),
     }
 }
 

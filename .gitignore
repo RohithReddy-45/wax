@@ -1,3 +1,9 @@
 .blood/
+*.exe
+*.dll
+*.pdb
+*.o
+*.obj
 /wax
 /dist
+__pycache__/

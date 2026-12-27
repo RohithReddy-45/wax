@@ -1,0 +1,33 @@
+name: Bug report
+description: Something is wrong or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Version
+      description: Output of `wax --version`
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: System
+      placeholder: Ubuntu 24.04 x86-64, macOS 15.2, Windows 11
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Terminal, font and size
+      placeholder: kitty 0.41, JetBrains Mono, 150x40
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Frame or log
+      description: For layout bugs, `wax --dump --size WxH`. For playback or downloads, `mpv.log` or `download-error.log` from the cache folder. Check for anything private first.
+      render: text

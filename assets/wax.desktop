@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=wax
+GenericName=Music Player
+Comment=Play your music in the terminal, with a spinning record
+Exec=wax
+Icon=wax
+Terminal=true
+Categories=AudioVideo;Audio;Player;ConsoleOnly;
+Keywords=music;player;audio;mpv;youtube;

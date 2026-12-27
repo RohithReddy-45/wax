@@ -264,6 +264,9 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
         if replace { send(mut h, big_wipe) }
         // Scrolling rows in place would drag pictures and large text along with them.
         if pictures { u.enc.hard_scroll = false }
+        // We hold the frame back ourselves, words and pictures together. The encoder's own
+        // hold inside ours would release the words before the pictures had moved.
+        u.enc.sync = false
         let bytes = u.present(0)
         if !h.show(mut u, bytes) { break }
         if replace {
@@ -414,8 +417,9 @@ pub fn main() -> u8 {
         let cfg = load_config(d, o.dir)
         if o.verb.len() > 0 { return remote(d, cfg, o.verb, o.rest) }
 
+        // Printing a frame plays nothing and fetches nothing.
         for tool in ["mpv", "ffmpeg", "ffprobe", "yt-dlp"] {
-            if find_program(tool).len() == 0 {
+            if !o.dump && find_program(tool).len() == 0 {
                 std.sys.Stdio.eprintln("wax: ${tool} is not installed, and wax needs it")
                 return 1
             }

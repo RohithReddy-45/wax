@@ -1,0 +1,129 @@
+# Builds wax natively on each system, runs its tests and prints a frame of the screen.
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "assets/**"]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push makes the run for the older one pointless.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          # Not into the checkout: wax has an install.sh of its own.
+          curl -fsSL -o "$RUNNER_TEMP/blood-install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build wax.main -o wax
+      - run: ./wax --dir . --dump --size 120x34
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: x86-64
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          iwr https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\blood-install.ps1"
+          & "$env:RUNNER_TEMP\blood-install.ps1" -Version 0.0.23
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Add-Content $env:GITHUB_PATH
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build wax.main -o wax.exe
+      - run: ./wax.exe --dir . --dump --size 120x34
+
+  # The files a release is made of, cross-compiled from Linux exactly as `package.sh` does it.
+  # The two jobs below run those, not a native build.
+  release-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood and the cross tools
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/blood-install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          pipx install ziglang==0.17.1
+          mkdir -p "$HOME/shims"
+          printf '#!/bin/sh\nexec "%s" -m ziglang "$@"\n' "$(pipx environment --value PIPX_LOCAL_VENVS)/ziglang/bin/python" > "$HOME/shims/zig"
+          chmod +x "$HOME/shims/zig"
+          echo "$HOME/shims" >> "$GITHUB_PATH"
+          ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+      - run: sh scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/release
+
+  windows-download:
+    needs: release-files
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-files
+          path: release
+      - name: Install, run and uninstall the download
+        shell: powershell
+        run: ./scripts/test-windows.ps1 -Release release
+
+  # ARM Linux: a native build and its tests, then the cross-compiled download.
+  arm:
+    needs: release-files
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/blood-install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood test
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-files
+          path: release
+      - name: Install and run the download
+        run: |
+          python3 -m http.server 8000 --directory release >/dev/null 2>&1 & server=$!
+          sleep 2
+          WAX_BASE_URL=http://localhost:8000 WAX_BIN_DIR="$PWD/bin" sh install.sh
+          kill $server
+          ./bin/wax --dir . --dump --size 120x34
+
+  # Only when started by hand: GitHub's Mac runners can take a long time to pick a job up.
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/blood-install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build wax.main -o wax
+      - run: ./wax --dir . --dump --size 120x34
