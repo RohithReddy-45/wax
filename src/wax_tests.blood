@@ -817,7 +817,7 @@ test "a playlist is sorted into what to fetch, what you have and what clashes" {
     ] {
         log.push("${line}\n")
     }
-    let have: Vec<Vec<str>> = [["212", "Sailor Song", "/m/Sailor Song.opus"], ["200", "Toofan", "/m/Toofan.opus"]]
+    let have: Vec<Vec<str>> = [["212", "Sailor Song", "/m/Sailor Song.opus", "zzzzzzzzzzz"], ["200", "Toofan", "/m/Toofan.opus", ""]]
     let p = plan(log, have.clone(), "youtube aaaaaaaaaaa\n", ["Sailor Song", "Toofan"], true)
     // The one you have, and the second upload of the new one.
     assert p.had.len() == 2 && p.had[0].id == "bbbbbbbbbbb" && p.had[0].path == "/m/Sailor Song.opus"
@@ -825,6 +825,9 @@ test "a playlist is sorted into what to fetch, what you have and what clashes" {
     // A longer "Toofan" is another song, and the name is taken.
     assert p.clashes.len() == 1 && p.clashes[0].0 == "ccccccccccc" && p.clashes[0].1 == "u/c"
     assert leave_out(["x1", "x2"]) == "id!='x1' & id!='x2'"
+    // Fetched once and since removed, with your own copy still there: the playlist gets that.
+    let again = plan("WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song\n", have.clone(), "youtube bbbbbbbbbbb\n", [], true)
+    assert again.had.len() == 1 && again.had[0].path == "/m/Sailor Song.opus"
     // A single link is fetched even if you have the song; only the name is protected.
     let one = plan("WAXN|bbbbbbbbbbb|212|u/b|Sailor Song|Sailor Song\n", have.clone(), "", ["Sailor Song"], false)
     assert one.had.len() == 0 && one.clashes.len() == 1

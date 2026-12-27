@@ -94,7 +94,7 @@ pub struct Plan {
 }
 
 /// Reads the listing in `log` (lines `WAXN|id|seconds|address|file name|title`) against what you
-/// have (`[seconds, title, path]`), the record of downloads and the names already taken. A single
+/// have (`[seconds, title, path, video]`), the record of downloads and the names already taken. A single
 /// video is always fetched when asked for; songs are only compared within a playlist.
 pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: bool) -> Plan {
     let out = Plan {}
@@ -105,12 +105,13 @@ pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: 
     }
     let names: Vec<SongName> = []
     let paths: Vec<str> = []
-    if whole {
-        for g in have {
-            if g.len() < 3 { continue }
-            names.push(song_name(g[1], num(g[0])))
-            paths.push(g[2].clone())
-        }
+    let held: Map<str, bool> = Map.new()
+    for g in have {
+        if g.len() < 4 { continue }
+        if g[3].len() > 0 { held.insert(g[3].clone(), true) }
+        if !whole { continue }
+        names.push(song_name(g[1], num(g[0])))
+        paths.push(g[2].clone())
     }
     let used: Map<str, bool> = Map.new()
     for n in taken { used.insert(lower(n), true) }
@@ -119,7 +120,8 @@ pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: 
         let f = line.split("|")
         if f.len() < 6 { continue }
         let id: str = f[1].clone()
-        if known.contains(id) { continue }
+        // That very video is in the library: nothing to say or do.
+        if held.contains(id) { continue }
         let title = f[5].clone()
         for k in 6..f.len() { title.push("|${f[k]}") }
         if whole {
@@ -136,9 +138,13 @@ pub fn plan(log: str, have: Vec<Vec<str>>, record: str, taken: Vec<str>, whole: 
                 continue
             }
             // The same song twice in one playlist is fetched once.
-            names.push(move name)
-            paths.push("")
+            if !known.contains(id) {
+                names.push(move name)
+                paths.push("")
+            }
         }
+        // Fetched before: the record sees to it.
+        if known.contains(id) { continue }
         let file = lower(f[4])
         if used.contains(file) {
             out.clashes.push((id, f[3].clone()))

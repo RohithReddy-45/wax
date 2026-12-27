@@ -264,7 +264,7 @@ priv fn download_job(log: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sy
     listing.push(args[4].clone())
     let _ = run_into(log, listing)
 
-    let chosen = plan(read_or_empty(log), read_list(args[5], 3), read_or_empty(args[2]), taken_names(music), whole)
+    let chosen = plan(read_or_empty(log), read_list(args[5], 4), read_or_empty(args[2]), taken_names(music), whole)
     let _ = delete_file(args[5])
     for h in chosen.had { std.sys.Stdio.write_out("WAXD\t${h.id}\t${h.title}\t${h.path}\n") ?? () }
 
