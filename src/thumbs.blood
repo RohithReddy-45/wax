@@ -1,0 +1,59 @@
+/// Small covers for list rows, made only for the rows that are looked at, a few at a time in the
+/// background. An empty file records that a song has none.
+namespace wax
+
+/// Side of a stored thumbnail, in pixels.
+pub const THUMB: u64 = 64
+
+pub struct ThumbWant {
+    key: str
+    /// A file, or "" for something only known by address.
+    source: str = ""
+    /// The video its cover can be fetched from, or "".
+    video: str = ""
+}
+
+pub fn thumb_path(d: Dirs, key: str) -> str { "${d.cache}/small/${key}.rgb" }
+pub fn thumb_log(d: Dirs) -> str { "${d.cache}/small.log" }
+
+/// NUL-separated groups of output, file, video id, folder to look in and thumbnail folder.
+priv const SMALL: str = r#"
+xargs -0 -n 5 -P 4 sh -c '
+out=$1; src=$2; vid=$3; dir=$4; thumbs=$5
+tmp="$out.tmp"
+mk() { ffmpeg -nostdin -v error -y -i "$1" -map 0:v:0 -frames:v 1 -vf "crop=min(iw\,ih):min(iw\,ih),scale=64:64" -f rawvideo -pix_fmt rgb24 "$tmp" 2>/dev/null && [ -s "$tmp" ] && mv "$tmp" "$out"; }
+if [ -n "$src" ]; then mk "$src"; fi
+if [ ! -s "$out" ] && [ -n "$dir" ]; then
+    for f in "$dir/cover.jpg" "$dir/cover.png" "$dir/folder.jpg" "$dir/front.jpg"; do
+        [ -s "$out" ] || { [ -f "$f" ] && mk "$f"; }
+    done
+fi
+if [ ! -s "$out" ] && [ -n "$vid" ]; then
+    t="$thumbs/$vid.jpg"
+    [ -s "$t" ] || { t="$thumbs/$vid.mq.jpg"; [ -s "$t" ] || curl -sfL --max-time 10 -o "$t" "https://i.ytimg.com/vi/$vid/mqdefault.jpg"; }
+    [ -s "$t" ] && mk "$t"
+fi
+rm -f "$tmp"
+[ -f "$out" ] || : >"$out"
+' sh <"$1"
+"#
+
+/// Starts making the wanted thumbnails.
+pub fn make_thumbs(d: Dirs, root: str, wanted: Vec<ThumbWant>) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    if wanted.len() == 0 { return 0 }
+    let list: Vec<u8> = []
+    for w in wanted {
+        let folder = if w.source.len() > 0 { parent_dir(w.source) } else { "" }
+        // A cover in the music folder itself would be shared by every loose file in it.
+        let dir: str = if folder == root { "" } else { folder }
+        for part in [thumb_path(d, w.key), w.source.clone(), w.video.clone(), dir, "${d.cache}/thumbs"] {
+            let bytes: [u8] = part
+            for b in bytes { list.push(b) }
+            list.push(0)
+        }
+    }
+    let path = "${d.cache}/small.list"
+    try { std.sys.Fs.write(path, list)? } catch { std.sys.IoError { .. } => return 0 }
+    let _ = delete_file(thumb_log(d))
+    launch_script(thumb_log(d), SMALL, [path.clone()])
+}

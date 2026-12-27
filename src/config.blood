@@ -1,0 +1,147 @@
+/// Settings in `~/.config/wax/config`, one `key=value` to a line, and where the music is.
+namespace wax
+
+/// How the playing song's picture is shown.
+pub const ART_RECORD: u64 = 0
+pub const ART_COVER: u64 = 1
+pub const ART_BARS: u64 = 2
+
+pub struct Config {
+    music: str = ""
+    playlists: str = ""
+    theme: u64 = 0
+    art: u64 = 0
+    volume: u64 = 70
+    see_through: bool = false
+    /// One line to a song, without covers.
+    compact: bool = false
+    /// How solid the backdrop is on terminals that show images, in percent.
+    opacity: u64 = 100
+    /// Frames a second while something moves.
+    fps: u64 = 10
+    /// Extra arguments, separated by spaces.
+    mpv_args: str = ""
+    ytdlp_args: str = ""
+}
+
+pub fn parse_config(text: str, home: str) -> Config {
+    let c = Config {}
+    for line in text.split("\n") {
+        let at = line.find("=") ?? line.len()
+        if at >= line.len() || line.trim().starts_with("#") { continue }
+        let head: str = line[0..at].clone()
+        let tail: str = line[at + 1..line.len()].clone()
+        let value: str = tail.trim().clone()
+        match head.trim().clone() {
+            "music" => c.music = expand_home(value, home),
+            "playlists" => c.playlists = expand_home(value, home),
+            "theme" => c.theme = theme_index(value),
+            "art" => c.art = if value == "cover" { ART_COVER } else if value == "bars" { ART_BARS } else { ART_RECORD },
+            "volume" => c.volume = std.num.min(num(value), 130),
+            "see-through" => c.see_through = value == "on",
+            "rows" => c.compact = value == "compact",
+            "opacity" => c.opacity = std.num.clamp(num(value), 0, 100),
+            "fps" => c.fps = std.num.clamp(num(value), 1, 30),
+            "mpv-args" => c.mpv_args = value.clone(),
+            "ytdlp-args" => c.ytdlp_args = value.clone(),
+            _ => {},
+        }
+    }
+    c
+}
+
+/// Rewrites the settings that the app itself changes, keeping every other line.
+pub fn updated_config(old: str, c: Config) -> str {
+    let art = if c.art == ART_COVER { "cover" } else if c.art == ART_BARS { "bars" } else { "record" }
+    let rows = if c.compact { "compact" } else { "cozy" }
+    let mine = [("theme", theme_name(c.theme)), ("art", art.clone()), ("volume", "${c.volume}"), ("rows", rows.clone())]
+    let seen = [false, false, false, false]
+    let out = ""
+    for line in old.split("\n") {
+        if line.len() == 0 { continue }
+        let at = line.find("=") ?? line.len()
+        let head: str = line[0..at].clone()
+        let key: str = head.trim().clone()
+        let replaced = false
+        for i in 0..mine.len() {
+            if at < line.len() && key == mine[i].0 {
+                out.push("${mine[i].0}=${mine[i].1}\n")
+                seen[i] = true
+                replaced = true
+            }
+        }
+        if !replaced {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    for i in 0..mine.len() {
+        if !seen[i] { out.push("${mine[i].0}=${mine[i].1}\n") }
+    }
+    out
+}
+
+pub fn words(args: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in args.split(" ") {
+        if w.len() > 0 { out.push(w.clone()) }
+    }
+    out
+}
+
+/// The value of `name "value"` in an MPD configuration file.
+pub fn mpd_setting(text: str, name: str) -> str {
+    for raw in text.split("\n") {
+        let line: str = raw.trim().clone()
+        if !line.starts_with(name) { continue }
+        let rest: str = line[name.len()..line.len()].clone()
+        if !rest.starts_with(" ") && !rest.starts_with("\t") { continue }
+        let bits = rest.split("\"")
+        if bits.len() >= 2 { return bits[1].clone() }
+    }
+    ""
+}
+
+/// The music folder from the XDG user directories file.
+pub fn xdg_music(text: str, home: str) -> str {
+    for line in text.split("\n") {
+        if !line.starts_with("XDG_MUSIC_DIR=") { continue }
+        let bits = line.split("\"")
+        if bits.len() >= 2 { return expand_home(bits[1], home) }
+    }
+    ""
+}
+
+/// Settings, with the folders filled in: ours first, then MPD's, then the desktop's.
+pub fn load_config(d: Dirs, override_music: str) -> Config needs { std.sys.Fs } {
+    let c = parse_config(read_or_empty("${d.config}/config"), d.home)
+    let mpd = read_or_empty("${d.home}/.config/mpd/mpd.conf")
+    if mpd.len() == 0 { mpd = read_or_empty("${d.home}/.mpdconf") }
+    if override_music.len() > 0 {
+        c.music = expand_home(override_music, d.home)
+    }
+    if c.music.len() == 0 {
+        let from_mpd = expand_home(mpd_setting(mpd, "music_directory"), d.home)
+        if from_mpd.len() > 0 && exists(from_mpd) { c.music = from_mpd }
+    }
+    if c.music.len() == 0 {
+        let from_xdg = xdg_music(read_or_empty("${d.home}/.config/user-dirs.dirs"), d.home)
+        // An unset music folder points at the home directory itself.
+        c.music = if from_xdg.len() > 0 && from_xdg != d.home && from_xdg != "${d.home}/" { from_xdg } else { "${d.home}/Music" }
+    }
+    while c.music.len() > 1 && c.music.ends_with("/") {
+        let cut: str = c.music[0..c.music.len() - 1].clone()
+        c.music = cut
+    }
+    if c.playlists.len() == 0 && override_music.len() == 0 {
+        let from_mpd = expand_home(mpd_setting(mpd, "playlist_directory"), d.home)
+        if from_mpd.len() > 0 && exists(from_mpd) { c.playlists = from_mpd }
+    }
+    if c.playlists.len() == 0 { c.playlists = "${c.music}/Playlists" }
+    c
+}
+
+pub fn save_config(d: Dirs, c: Config) needs { std.sys.Fs } {
+    let path = "${d.config}/config"
+    let _ = write_file(path, updated_config(read_or_empty(path), c))
+}

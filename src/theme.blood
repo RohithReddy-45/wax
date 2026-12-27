@@ -1,0 +1,197 @@
+/// Colour themes: popular palettes, and one that takes its colours from the cover being played.
+namespace wax
+
+/// A background that leaves the terminal's own colour showing.
+pub const CLEAR: u32 = 0xff000000
+
+@derive(Copy)
+pub struct Theme {
+    bg: u32
+    surface: u32
+    line: u32
+    text: u32
+    soft: u32
+    dim: u32
+    accent: u32
+    accent2: u32
+    select: u32
+    good: u32
+    bad: u32
+    light: bool = false
+    /// Panels are pictures, so no lines are drawn round them.
+    flat: bool = false
+}
+
+/// The first theme follows the cover art.
+pub const THEME_COVER: u64 = 0
+
+pub fn theme_names() -> Vec<str> {
+    [
+        "cover", "midnight", "catppuccin mocha", "catppuccin macchiato", "catppuccin frappe", "catppuccin latte",
+        "tokyo night", "tokyo night storm", "tokyo night day", "gruvbox dark", "gruvbox light", "rose pine",
+        "rose pine moon", "rose pine dawn", "nord", "dracula", "one dark", "solarized dark", "solarized light",
+        "everforest", "kanagawa", "monokai pro", "ayu mirage", "ayu dark", "github dark", "github light",
+        "synthwave 84", "night owl", "material ocean", "paper",
+    ]
+}
+
+pub fn theme_count() -> u64 { theme_names().len() }
+
+pub fn theme_name(i: u64) -> str {
+    let names = theme_names()
+    if i < names.len() { names[i].clone() } else { names[0].clone() }
+}
+
+pub fn theme_index(name: str) -> u64 {
+    let names = theme_names()
+    let want = lower(name.replace("-", " "))
+    // Short names people type.
+    let asked: str = if want == "mocha" { "catppuccin mocha" } else if want == "tokyonight" { "tokyo night" } else { want }
+    for i in 0..names.len() {
+        if names[i] == asked { return i }
+    }
+    0
+}
+
+priv fn palette(
+    bg: u32, surface: u32, line: u32, text: u32, soft: u32, dim: u32, accent: u32, accent2: u32, select: u32, good: u32, bad: u32,
+) -> Theme {
+    Theme { bg, surface, line, text, soft, dim, accent, accent2, select, good, bad }
+}
+
+priv fn pale(
+    bg: u32, surface: u32, line: u32, text: u32, soft: u32, dim: u32, accent: u32, accent2: u32, select: u32, good: u32, bad: u32,
+) -> Theme {
+    Theme { bg, surface, line, text, soft, dim, accent, accent2, select, good, bad, light: true }
+}
+
+pub fn theme_at(i: u64) -> Theme {
+    match i {
+        2 => palette(0x1e1e2e, 0x181825, 0x45475a, 0xcdd6f4, 0xa6adc8, 0x6c7086, 0xcba6f7, 0x89b4fa, 0x313244, 0xa6e3a1, 0xf38ba8),
+        3 => palette(0x24273a, 0x1e2030, 0x494d64, 0xcad3f5, 0xa5adcb, 0x6e738d, 0xc6a0f6, 0x8aadf4, 0x363a4f, 0xa6da95, 0xed8796),
+        4 => palette(0x303446, 0x292c3c, 0x51576d, 0xc6d0f5, 0xa5adce, 0x737994, 0xca9ee6, 0x8caaee, 0x414559, 0xa6d189, 0xe78284),
+        5 => pale(0xeff1f5, 0xffffff, 0xbcc0cc, 0x4c4f69, 0x6c6f85, 0x8c8fa1, 0x8839ef, 0x1e66f5, 0xccd0da, 0x40a02b, 0xd20f39),
+        6 => palette(0x1a1b26, 0x16161e, 0x3b4261, 0xc0caf5, 0x9aa5ce, 0x565f89, 0x7aa2f7, 0xbb9af7, 0x283457, 0x9ece6a, 0xf7768e),
+        7 => palette(0x24283b, 0x1f2335, 0x414868, 0xc0caf5, 0x9aa5ce, 0x565f89, 0x7dcfff, 0xbb9af7, 0x364a82, 0x9ece6a, 0xf7768e),
+        8 => pale(0xe1e2e7, 0xf0f1f5, 0xb4b5b9, 0x3760bf, 0x6172b0, 0x848cb5, 0x2e7de9, 0x9854f1, 0xc4c8da, 0x587539, 0xf52a65),
+        9 => palette(0x282828, 0x1d2021, 0x504945, 0xfbf1c7, 0xbdae93, 0x7c6f64, 0xfabd2f, 0xfe8019, 0x3c3836, 0xb8bb26, 0xfb4934),
+        10 => pale(0xfbf1c7, 0xf9f5d7, 0xbdae93, 0x3c3836, 0x665c54, 0x928374, 0xaf3a03, 0x076678, 0xebdbb2, 0x79740e, 0x9d0006),
+        11 => palette(0x191724, 0x1f1d2e, 0x403d52, 0xe0def4, 0x908caa, 0x6e6a86, 0xebbcba, 0xc4a7e7, 0x2a2837, 0x9ccfd8, 0xeb6f92),
+        12 => palette(0x232136, 0x2a273f, 0x44415a, 0xe0def4, 0x908caa, 0x6e6a86, 0xea9a97, 0xc4a7e7, 0x393552, 0x9ccfd8, 0xeb6f92),
+        13 => pale(0xfaf4ed, 0xfffaf3, 0xcecacd, 0x575279, 0x797593, 0x9893a5, 0xd7827e, 0x907aa9, 0xdfdad9, 0x56949f, 0xb4637a),
+        14 => palette(0x2e3440, 0x272c36, 0x4c566a, 0xeceff4, 0xd8dee9, 0x6b7894, 0x88c0d0, 0xb48ead, 0x434c5e, 0xa3be8c, 0xbf616a),
+        15 => palette(0x282a36, 0x21222c, 0x44475a, 0xf8f8f2, 0xbfbfd0, 0x6272a4, 0xbd93f9, 0xff79c6, 0x44475a, 0x50fa7b, 0xff5555),
+        16 => palette(0x282c34, 0x21252b, 0x3e4451, 0xd7dae0, 0xabb2bf, 0x5c6370, 0x61afef, 0xc678dd, 0x3e4451, 0x98c379, 0xe06c75),
+        17 => palette(0x002b36, 0x073642, 0x586e75, 0xeee8d5, 0x93a1a1, 0x657b83, 0x268bd2, 0x2aa198, 0x0d4a59, 0x859900, 0xdc322f),
+        18 => pale(0xfdf6e3, 0xeee8d5, 0x93a1a1, 0x073642, 0x586e75, 0x93a1a1, 0x268bd2, 0x2aa198, 0xddd6c1, 0x859900, 0xdc322f),
+        19 => palette(0x2d353b, 0x272e33, 0x475258, 0xd3c6aa, 0x9da9a0, 0x7a8478, 0xa7c080, 0xe69875, 0x3d484d, 0xa7c080, 0xe67e80),
+        20 => palette(0x1f1f28, 0x16161d, 0x54546d, 0xdcd7ba, 0xc8c093, 0x727169, 0x7e9cd8, 0x957fb8, 0x2d4f67, 0x98bb6c, 0xe46876),
+        21 => palette(0x2d2a2e, 0x221f22, 0x5b595c, 0xfcfcfa, 0xc1c0c0, 0x727072, 0xffd866, 0xff6188, 0x403e41, 0xa9dc76, 0xff6188),
+        22 => palette(0x242936, 0x1c212b, 0x3d4455, 0xd9d7ce, 0xa6aab0, 0x707a8c, 0xffcc66, 0x73d0ff, 0x343d4f, 0xd5ff80, 0xf28779),
+        23 => palette(0x0b0e14, 0x11151c, 0x1f2430, 0xbfbdb6, 0x9da0a6, 0x565b66, 0xe6b450, 0x39bae6, 0x1c212b, 0xaad94c, 0xf07178),
+        24 => palette(0x0d1117, 0x161b22, 0x30363d, 0xe6edf3, 0xb1bac4, 0x6e7681, 0x58a6ff, 0xbc8cff, 0x21262d, 0x3fb950, 0xf85149),
+        25 => pale(0xf6f8fa, 0xffffff, 0xd0d7de, 0x1f2328, 0x57606a, 0x8c959f, 0x0969da, 0x8250df, 0xddf4ff, 0x1a7f37, 0xcf222e),
+        26 => palette(0x262335, 0x1f1a2e, 0x495495, 0xffffff, 0xd5d0ea, 0x848bbd, 0xff7edb, 0x36f9f6, 0x463465, 0x72f1b8, 0xfe4450),
+        27 => palette(0x011627, 0x0b2942, 0x1d3b53, 0xd6deeb, 0xa7b4c6, 0x637777, 0x82aaff, 0xc792ea, 0x1d3b53, 0xaddb67, 0xef5350),
+        28 => palette(0x0f111a, 0x181a1f, 0x292d3e, 0xeeffff, 0xa6accd, 0x464b5d, 0x82aaff, 0xc792ea, 0x1f2233, 0xc3e88d, 0xf07178),
+        29 => pale(0xf5f1e8, 0xece6d9, 0xd8d0bf, 0x2b2a27, 0x5c584f, 0x968f81, 0xb4532a, 0x2f6f73, 0xe4dccb, 0x4f7a35, 0xb23a48),
+        // Also the base that the cover's colours are laid over.
+        _ => palette(0x121218, 0x17171f, 0x2a2a35, 0xf2f1f7, 0xb9b7c8, 0x7d7b90, 0xf2a65a, 0xe56b8c, 0x2b2b38, 0x8fd694, 0xef6f6c),
+    }
+}
+
+/// `a` blended toward `b` by `num / den`.
+pub fn mix(a: u32, b: u32, num: u64, den: u64) -> u32 {
+    if den == 0 || a == CLEAR { return a }
+    if b == CLEAR { return mix(a, 0x101014, num, den) }
+    let n = if num > den { den } else { num }
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let from = ((a >> shift) & 255).to_u64()
+        let to = ((b >> shift) & 255).to_u64()
+        let c = (from * (den - n) + to * n) / den
+        out = out | (c.to_u32() << shift)
+    }
+    out
+}
+
+pub fn rgb(r: u64, g: u64, b: u64) -> u32 {
+    (std.num.min(r, 255).to_u32() << 16u32) | (std.num.min(g, 255).to_u32() << 8u32) | std.num.min(b, 255).to_u32()
+}
+
+/// Perceived brightness, 0 to 255.
+pub fn luma(c: u32) -> u64 {
+    let r = ((c >> 16u32) & 255).to_u64()
+    let g = ((c >> 8u32) & 255).to_u64()
+    let b = (c & 255).to_u64()
+    (r * 299 + g * 587 + b * 114) / 1000
+}
+
+/// Lightens or darkens `c` until it reads well on the theme's background.
+pub fn readable(c: u32, light: bool) -> u32 {
+    let out = c
+    for _i in 0..10u64 {
+        let l = luma(out)
+        if !light && l < 140 {
+            out = mix(out, 0xffffff, 1, 6)
+        } else if light && l > 120 {
+            out = mix(out, 0x000000, 1, 6)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// The two most prominent vivid colours of a square RGB image, if it has any.
+pub fn cover_colors(pixels: Vec<u8>) -> Option<(u32, u32)> {
+    let weight: [u64; 12] = [0; 12]
+    let red: [u64; 12] = [0; 12]
+    let green: [u64; 12] = [0; 12]
+    let blue: [u64; 12] = [0; 12]
+    let n = pixels.len() / 3
+    for i in 0..n {
+        let r = pixels[i * 3].to_u64()
+        let g = pixels[i * 3 + 1].to_u64()
+        let b = pixels[i * 3 + 2].to_u64()
+        let hi = std.num.max(r, std.num.max(g, b))
+        let lo = std.num.min(r, std.num.min(g, b))
+        let chroma = hi - lo
+        // Greys, near-blacks and washed-out whites make poor accents.
+        if chroma < 40 || hi < 60 { continue }
+        // Position on a twelve-step colour wheel.
+        let hue = if hi == r {
+            if g >= b { (g - b) * 2 / chroma } else { 11 - (b - g) * 2 / chroma }
+        } else if hi == g {
+            if b >= r { 4 + (b - r) * 2 / chroma } else { 3 - std.num.min((r - b) * 2 / chroma, 3) }
+        } else {
+            if r >= g { 8 + (r - g) * 2 / chroma } else { 7 - std.num.min((g - r) * 2 / chroma, 3) }
+        }
+        let bin = std.num.min(hue, 11)
+        let w = chroma * chroma / 64 + 1
+        weight[bin] += w
+        red[bin] += r * w
+        green[bin] += g * w
+        blue[bin] += b * w
+    }
+    let best = 0u64
+    for i in 1..12u64 {
+        if weight[i] > weight[best] { best = i }
+    }
+    // A handful of coloured pixels in a grey picture are noise, not its colour.
+    if weight[best] < n / 8 { return .None }
+    let second = 12u64
+    for i in 0..12u64 {
+        let away = if i > best { i - best } else { best - i }
+        let around = std.num.min(away, 12 - away)
+        if around < 2 || weight[i] == 0 { continue }
+        if second == 12 || weight[i] > weight[second] { second = i }
+    }
+    let first = rgb(red[best] / weight[best], green[best] / weight[best], blue[best] / weight[best])
+    let other = if second < 12 && weight[second] > weight[best] / 12 {
+        rgb(red[second] / weight[second], green[second] / weight[second], blue[second] / weight[second])
+    } else {
+        mix(first, 0xffffff, 2, 5)
+    }
+    .Some((first, other))
+}

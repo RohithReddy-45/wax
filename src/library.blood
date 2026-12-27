@@ -1,0 +1,352 @@
+/// The music folder: finding files, reading their tags through `ffprobe` and caching the result.
+namespace wax
+
+pub struct Track {
+    path: str
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    secs: u64 = 0
+    /// Modification time, for "recently added".
+    added: u64 = 0
+    size: u64 = 0
+    /// Where it was downloaded from, for cover art and playlists.
+    url: str = ""
+    number: u64 = 0
+}
+
+pub struct Library {
+    root: str = ""
+    tracks: Vec<Track> = []
+    by_path: Map<str, u64> = Map.new()
+    /// Files whose tags are still being read.
+    unread: Vec<u64> = []
+    rev: u64 = 0
+}
+
+pub fn audio_file(name: str) -> bool {
+    let n = lower(name)
+    for ext in [".opus", ".ogg", ".mp3", ".flac", ".m4a", ".aac", ".wav", ".wv", ".webm", ".mka", ".aiff", ".ape", ".wma", ".alac"] {
+        if n.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// A YouTube video id from a watch or short link, or "".
+pub fn video_id(url: str) -> str {
+    let at = 0u64
+    let found = false
+    if (url.find("youtu.be/") ?? url.len()) < url.len() {
+        at = (url.find("youtu.be/") ?? 0) + 9
+        found = true
+    } else if (url.find("youtube.com/") ?? url.len()) < url.len() {
+        for mark in ["?v=", "&v=", "/shorts/"] {
+            let i = url.find(mark) ?? url.len()
+            if i < url.len() {
+                at = i + mark.len()
+                found = true
+                break
+            }
+        }
+    }
+    if !found { return "" }
+    let out = ""
+    let bytes: [u8] = url
+    let i = at
+    while i < bytes.len() && out.len() < 11 {
+        let c = bytes[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { break }
+        out.push(std.text.from_scalar(c.to_u32()))
+        i += 1
+    }
+    if out.len() == 11 { out } else { "" }
+}
+
+priv fn noise(inside: str) -> bool {
+    let n = lower(inside)
+    for word in ["official", "lyric", "video", "audio", "full song", "visualizer", "hd", "4k"] {
+        if n.contains(word) { return true }
+    }
+    false
+}
+
+/// Drops `(Official Video)` and the like.
+priv fn without_noise(s: str, open: str, close: str) -> str {
+    let start = s.find(open) ?? s.len()
+    if start >= s.len() { return s.clone() }
+    let end = s.find_from(close, start) ?? s.len()
+    if end >= s.len() { return s.clone() }
+    let inside: str = s[start + 1..end].clone()
+    if !noise(inside) { return s.clone() }
+    let head: str = s[0..start].clone()
+    let tail: str = s[end + 1..s.len()].clone()
+    let out: str = "${head.trim()} ${tail.trim()}".trim().clone()
+    out
+}
+
+/// The song's name without the film, the singers and "Official Video" that uploads append.
+pub fn clean_title(raw: str) -> str {
+    let s: str = raw.trim().clone()
+    for mark in ["｜", " | ", " || ", "|"] {
+        let i = s.find(mark) ?? s.len()
+        if i >= 2 && i < s.len() {
+            let head: str = s[0..i].clone()
+            s = head.trim().clone()
+        }
+    }
+    s = without_noise(s, "(", ")")
+    s = without_noise(s, "[", "]")
+    for tail in [" - lyrical video", " - official video", " - official music video", " - lyrical", " - official audio", " - full video", " lyrical video", " full video song"] {
+        if s.len() > tail.len() && lower(s).ends_with(tail) {
+            let head: str = s[0..s.len() - tail.len()].clone()
+            s = head.trim().clone()
+        }
+    }
+    if s.len() == 0 { raw.clone() } else { s }
+}
+
+/// The first of the listed performers, for grouping and lyric lookups.
+pub fn lead_artist(artist: str) -> str {
+    let s: str = artist.clone()
+    for mark in [", ", "; ", " & ", " feat", " ft.", " x "] {
+        let i = s.find(mark) ?? s.len()
+        if i > 0 && i < s.len() {
+            let head: str = s[0..i].clone()
+            s = head.trim().clone()
+        }
+    }
+    let out: str = s.replace(" - Topic", "")
+    out
+}
+
+priv struct Found {
+    path: str
+    size: u64
+    added: u64
+}
+
+priv fn walk(dir: str, depth: u64, mut out: Vec<Found>) needs { std.sys.Fs } {
+    if depth > 8 || out.len() > 50_000 { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        let path = "${dir}/${e.name}"
+        if e.kind is .Dir {
+            walk(path, depth + 1, mut out)
+            continue
+        }
+        // A link's own size and kind say nothing about the file behind it.
+        let real: str = if e.kind is .File { path.clone() } else { std.sys.Fs.resolve(path) ?? path.clone() }
+        let st = try { std.sys.Fs.stat(real)? } catch { std.sys.IoError { .. } => continue }
+        if st.kind is .Dir {
+            walk(path, depth + 1, mut out)
+        } else if audio_file(e.name) {
+            let secs = st.modified.ns / 1_000_000_000
+            out.push(Found { path, size: st.len, added: if secs > 0 { secs.to_u64() } else { 0 } })
+        }
+    }
+}
+
+priv fn one_line(s: str) -> str {
+    let out: str = s.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    out
+}
+
+pub fn cache_line(t: Track) -> str {
+    "${one_line(t.path)}\t${t.added}\t${t.size}\t${t.secs}\t${t.number}\t${one_line(t.title)}\t${one_line(t.artist)}\t${one_line(t.album)}\t${one_line(t.url)}\n"
+}
+
+pub fn parse_cache(text: str) -> Map<str, Track> {
+    let out: Map<str, Track> = Map.new()
+    for line in text.split("\n") {
+        let f = line.split("\t")
+        if f.len() != 9 { continue }
+        out.insert(f[0].clone(), Track {
+            path: f[0].clone(), added: num(f[1]), size: num(f[2]), secs: num(f[3]), number: num(f[4]),
+            title: f[5].clone(), artist: f[6].clone(), album: f[7].clone(), url: f[8].clone(),
+        })
+    }
+    out
+}
+
+/// Lists the folder, taking tags from the cache where the file has not changed.
+pub fn Library.scan(mut l: Library, d: Dirs) needs { std.sys.Fs } {
+    let found: Vec<Found> = []
+    walk(l.root, 0, mut found)
+    let cache = parse_cache(read_or_empty("${d.cache}/library.tsv"))
+    let tracks: Vec<Track> = Vec.with_capacity(found.len())
+    let unread: Vec<u64> = []
+    let by_path: Map<str, u64> = Map.new()
+    for f in found {
+        let fresh = match cache.get_view(f.path.clone()) {
+            .Some(t) => t.size == f.size && t.added == f.added,
+            .None => false,
+        }
+        let track = if fresh {
+            cache.lookup(f.path.clone()) ?? Track { path: f.path.clone() }
+        } else {
+            unread.push(tracks.len())
+            Track { path: f.path.clone(), title: clean_title(file_stem(f.path)), size: f.size, added: f.added }
+        }
+        by_path.insert(f.path.clone(), tracks.len())
+        tracks.push(move track)
+    }
+    l.tracks = tracks
+    l.by_path = by_path
+    l.unread = unread
+    l.rev += 1
+}
+
+pub fn Library.save(l: Library, d: Dirs) needs { std.sys.Fs } {
+    let out = ""
+    for t in l.tracks { out.push(cache_line(t)) }
+    let _ = write_file("${d.cache}/library.tsv", out)
+}
+
+/// Reads tags, eight files at a time. The list is NUL-separated pairs of output and input.
+priv const PROBE: str = r#"xargs -0 -n 2 -P 8 sh -c 'ffprobe -v error -show_entries format=duration:format_tags:stream_tags -of json "$2" >"$1.tmp" 2>/dev/null; mv "$1.tmp" "$1"' sh <"$1""#
+
+pub fn probe_log(d: Dirs) -> str { "${d.cache}/probe.log" }
+
+/// Starts reading the tags of the unread files.
+pub fn Library.probe(l: Library, d: Dirs) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    if l.unread.len() == 0 { return 0 }
+    let list: Vec<u8> = []
+    for i in 0..l.unread.len() {
+        for part in ["${d.cache}/probe/${i}.json", l.tracks[l.unread[i]].path.clone()] {
+            let bytes: [u8] = part
+            for b in bytes { list.push(b) }
+            list.push(0)
+        }
+        let _ = delete_file("${d.cache}/probe/${i}.json")
+    }
+    let path = "${d.cache}/probe.list"
+    try { std.sys.Fs.write(path, list)? } catch { std.sys.IoError { .. } => return 0 }
+    let _ = delete_file(probe_log(d))
+    launch_script(probe_log(d), PROBE, [path.clone()])
+}
+
+priv fn tags_from(mut t: Track, object: std.json.Value) {
+    match object {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = lower(keys[i])
+                let text: str = values[i].clone().as_str() ?? ""
+                if text.len() == 0 { continue }
+                match key {
+                    "title" => t.title = clean_title(text),
+                    "artist" => t.artist = text.clone(),
+                    "album_artist" => { if t.artist.len() == 0 { t.artist = text.clone() } }
+                    "album" => t.album = text.clone(),
+                    "track" => t.number = num(text),
+                    "purl" => t.url = text.clone(),
+                    "comment" => { if t.url.len() == 0 && is_url(text) { t.url = text.clone() } }
+                    _ => {},
+                }
+            }
+        }
+        _ => {},
+    }
+}
+
+/// Fills a track from `ffprobe`'s JSON.
+pub fn apply_probe(mut t: Track, text: str) -> bool {
+    let value = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return false }
+    if value.get_view("streams") is .Some(streams) {
+        let all = streams.clone()
+        for i in 0..all.clone().len() {
+            if all.at_view(i) is .Some(s) && s.get_view("tags") is .Some(tags) {
+                tags_from(mut t, tags.clone())
+            }
+        }
+    }
+    if value.get_view("format") is .Some(format) {
+        let f = format.clone()
+        if f.get_view("tags") is .Some(tags) { tags_from(mut t, tags.clone()) }
+        if f.get_view("duration") is .Some(length) {
+            let text: str = length.clone().as_str() ?? ""
+            t.secs = secs_of(decimal(text) + 0.5)
+        }
+    }
+    true
+}
+
+/// Takes in whatever tags have been read so far. `finished` also forgets the ones that failed.
+pub fn Library.collect_probe(mut l: Library, d: Dirs, finished: bool) needs { std.sys.Fs } {
+    let left: Vec<u64> = []
+    for i in 0..l.unread.len() {
+        if !finished { break }
+        let path = "${d.cache}/probe/${i}.json"
+        let text = read_or_empty(path)
+        let at = l.unread[i]
+        let t = Track { path: l.tracks[at].path.clone(), title: l.tracks[at].title.clone(), size: l.tracks[at].size, added: l.tracks[at].added }
+        let _ = apply_probe(mut t, text)
+        l.tracks[at] = move t
+        let _ = delete_file(path)
+    }
+    if finished {
+        l.unread = left
+        l.rev += 1
+        l.save(d)
+    }
+}
+
+pub fn Library.index_of(l: Library, path: str) -> Option<u64> { l.by_path.lookup(path.clone()) }
+
+/// Indexes of the tracks in alphabetical order of title.
+pub fn Library.by_title(l: Library) -> Vec<u64> {
+    let keys: Vec<(str, u64)> = Vec.with_capacity(l.tracks.len())
+    for i in 0..l.tracks.len() { keys.push((lower(l.tracks[i].title), i)) }
+    keys.sort_by { (a: (str, u64), b: (str, u64)) -> std.Ordering => a.0.cmp(b.0) }
+    let out: Vec<u64> = Vec.with_capacity(keys.len())
+    for k in keys { out.push(k.1) }
+    out
+}
+
+pub fn Library.newest_first(l: Library) -> Vec<u64> {
+    let keys: Vec<(u64, u64)> = Vec.with_capacity(l.tracks.len())
+    for i in 0..l.tracks.len() { keys.push((l.tracks[i].added, i)) }
+    keys.sort_by { (a: (u64, u64), b: (u64, u64)) -> std.Ordering => b.0.cmp(a.0) }
+    let out: Vec<u64> = Vec.with_capacity(keys.len())
+    for k in keys { out.push(k.1) }
+    out
+}
+
+/// The artist or album a track is filed under.
+pub fn group_of(t: Track, albums: bool) -> str {
+    if albums {
+        if t.album.len() > 0 { t.album.clone() } else { "Singles" }
+    } else {
+        if t.artist.len() > 0 { lead_artist(t.artist) } else { "Unknown artist" }
+    }
+}
+
+/// The groups in alphabetical order, each with its number of songs.
+pub fn Library.groups(l: Library, albums: bool) -> Vec<(str, u64)> {
+    let counts: Map<str, u64> = Map.new()
+    for t in l.tracks {
+        let name = group_of(t, albums)
+        let n = counts.lookup(name.clone()) ?? 0
+        counts.insert(name, n + 1)
+    }
+    let out: Vec<(str, u64)> = []
+    for name in counts.keys_view() {
+        out.push((name.clone(), counts.lookup(name.clone()) ?? 0))
+    }
+    out.sort_by { (a: (str, u64), b: (str, u64)) -> std.Ordering => lower(a.0).cmp(lower(b.0)) }
+    out
+}
+
+pub fn Library.in_group(l: Library, name: str, albums: bool) -> Vec<u64> {
+    let keys: Vec<(u64, str, u64)> = []
+    for i in 0..l.tracks.len() {
+        if group_of(l.tracks[i], albums) == name {
+            keys.push((l.tracks[i].number, lower(l.tracks[i].title), i))
+        }
+    }
+    keys.sort_by { (a: (u64, str, u64), b: (u64, str, u64)) -> std.Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    let out: Vec<u64> = []
+    for k in keys { out.push(k.2) }
+    out
+}

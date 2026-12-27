@@ -1,0 +1,68 @@
+/// Playlists as `.m3u` files, the same ones MPD clients use: paths are relative to the music
+/// folder where possible.
+namespace wax
+
+pub struct Playlist {
+    name: str
+    path: str
+    songs: Vec<str> = []
+}
+
+pub fn parse_m3u(text: str, root: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line: str = raw.trim().clone()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        if line.starts_with("/") || is_url(line) {
+            out.push(line)
+        } else {
+            out.push("${root}/${line}")
+        }
+    }
+    out
+}
+
+pub fn render_m3u(songs: Vec<str>, root: str) -> str {
+    let out = ""
+    let prefix = "${root}/"
+    for s in songs {
+        if s.starts_with(prefix) {
+            let rest: str = s[prefix.len()..s.len()].clone()
+            out.push(rest)
+        } else {
+            out.push(s)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// A name that is safe as a file name.
+pub fn list_name(name: str) -> str {
+    let out: str = name.replace("/", "-").replace("\n", " ").trim().clone()
+    while out.starts_with(".") {
+        let rest: str = out[1..out.len()].clone()
+        out = rest
+    }
+    out
+}
+
+pub fn read_playlists(dir: str, root: str) -> Vec<Playlist> needs { std.sys.Fs } {
+    let out: Vec<Playlist> = []
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        let n = lower(e.name)
+        if !n.ends_with(".m3u") && !n.ends_with(".m3u8") { continue }
+        let path = "${dir}/${e.name}"
+        out.push(Playlist { name: file_stem(path), path: path.clone(), songs: parse_m3u(read_or_empty(path), root) })
+    }
+    out.sort_by { (a: Playlist, b: Playlist) -> std.Ordering => lower(a.name).cmp(lower(b.name)) }
+    out
+}
+
+pub fn save_playlist(dir: str, root: str, name: str, songs: Vec<str>) -> bool needs { std.sys.Fs } {
+    let safe = list_name(name)
+    if safe.len() == 0 { return false }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    write_file("${dir}/${safe}.m3u", render_m3u(songs, root))
+}

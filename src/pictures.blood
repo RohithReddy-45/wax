@@ -1,0 +1,653 @@
+/// Everything drawn for terminals that show images: the backdrop and cards, the pieces of the
+/// record, cover thumbnails, the waveform and the buttons. Each is made once and reused.
+namespace wax
+
+// The terminal blends see-through pixels in linear light, where a little white over a dark
+// colour goes a long way: overlays on dark themes are given far less than they look like.
+
+/// The colour and strength of a faint overlay: white on dark themes, black on light ones.
+pub fn veil(t: Theme, dark: u64, light: u64) -> (u32, u64) {
+    if t.light { (0x000000, light) } else { (0xffffff, dark) }
+}
+
+// ---------------------------------------------------------------- backdrop and cards
+
+pub const BACK_W: u64 = 96
+pub const BACK_H: u64 = 54
+
+priv fn clamp01(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+
+/// The average colour of one ninth of a square picture.
+priv fn ninth(art: Vec<u8>, col: u64, row: u64) -> u32 {
+    let side = ART
+    let sum: [u64; 3] = [0, 0, 0]
+    let n = 0u64
+    let y = row * side / 3
+    while y < (row + 1) * side / 3 {
+        let x = col * side / 3
+        while x < (col + 1) * side / 3 {
+            let i = (y * side + x) * 3
+            for k in 0..3u64 { sum[k] += art[i + k].to_u64() }
+            n += 1
+            x += 4
+        }
+        y += 4
+    }
+    if n == 0 { return 0 }
+    rgb(sum[0] / n, sum[1] / n, sum[2] / n)
+}
+
+priv fn glow_spot(x: f64, y: f64, cx: f64, cy: f64, radius: f64) -> f64 {
+    let d = std.f64.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) / radius
+    let k = clamp01(1.0 - d)
+    k * k
+}
+
+/// The whole window's backdrop, tiny: the terminal stretches it, which blurs it for free. With a
+/// cover's colours, a soft wash of them; without, the theme's own with two glows of its accents.
+pub fn backdrop(t: Theme, art: Vec<u8>, alpha: u64) -> Canvas {
+    let out = canvas(BACK_W, BACK_H)
+    let washed = art.len() == ART * ART * 3
+    let grid: Vec<u32> = []
+    if washed {
+        for row in 0..3u64 {
+            for col in 0..3u64 { grid.push(ninth(art, col, row)) }
+        }
+    }
+    for y in 0..BACK_H {
+        for x in 0..BACK_W {
+            let u = x.to_f64() / (BACK_W - 1).to_f64()
+            let v = y.to_f64() / (BACK_H - 1).to_f64()
+            let color = t.bg
+            if washed {
+                let gx = u * 2.0
+                let gy = v * 2.0
+                let c = std.num.min(gx.to_u64(), 1)
+                let r = std.num.min(gy.to_u64(), 1)
+                let fx = ((gx - c.to_f64()) * 100.0).to_u64()
+                let fy = ((gy - r.to_f64()) * 100.0).to_u64()
+                let top = mix(grid[r * 3 + c], grid[r * 3 + c + 1], fx, 100)
+                let low = mix(grid[(r + 1) * 3 + c], grid[(r + 1) * 3 + c + 1], fx, 100)
+                // Kept dim (or pale), so that words on top stay easy to read.
+                color = mix(t.bg, mix(top, low, fy, 100), if t.light { 22 } else { 46 }, 100)
+            }
+            let one = glow_spot(u, v * 0.6, 0.12, 0.10, 0.62)
+            let two = glow_spot(u, v * 0.6, 0.95, 0.62, 0.70)
+            color = mix(color, t.accent, (one * (if washed { 14.0 } else { 26.0 })).to_u64(), 100)
+            color = mix(color, t.accent2, (two * (if washed { 10.0 } else { 18.0 })).to_u64(), 100)
+            // Darker toward the bottom, under the player bar.
+            if !t.light { color = mix(color, 0x000000, (v * v * 28.0).to_u64(), 100) }
+            // Fading out at the edges leaves the terminal's own background there, the same as in
+            // the margin round the grid.
+            let across = clamp01(std.f64.minimum(u, 1.0 - u) / 0.05)
+            let down = clamp01(std.f64.minimum(v, 1.0 - v) / 0.08)
+            out.over(y * BACK_W + x, color, (alpha.to_f64() * across * down).to_u64())
+        }
+    }
+    out
+}
+
+/// A pane of glass: a darker (or, on light themes, whiter) sheet with a fine edge.
+pub fn card_picture(w: u64, h: u64, t: Theme) -> Canvas {
+    let out = canvas(w, h)
+    let fill = if t.light { 0xffffff } else { mix(t.surface, 0x000000, 1, 4) }
+    let edge = veil(t, 9, 60)
+    out.panel(0.0, 0.0, w.to_f64(), h.to_f64(), 14.0, fill, if t.light { 150 } else { 135 }, edge.0, edge.1)
+    out
+}
+
+/// A solid sheet for pop-ups, which must hide what is behind them.
+pub fn popup_picture(w: u64, h: u64, t: Theme) -> Canvas {
+    let out = canvas(w, h)
+    out.panel(0.0, 0.0, w.to_f64(), h.to_f64(), 16.0, t.surface, 250, t.accent, 120)
+    out
+}
+
+/// A fully rounded shape, for tabs, chips, search fields and highlights.
+pub fn pill_picture(w: u64, h: u64, radius: f64, color: u32, alpha: u64) -> Canvas {
+    let out = canvas(w, h)
+    out.panel(0.0, 0.0, w.to_f64(), h.to_f64(), radius, color, alpha, color, 0)
+    out
+}
+
+/// The row under the cursor: a soft sheet with a bar of the accent at its left.
+pub fn highlight_picture(w: u64, h: u64, t: Theme) -> Canvas {
+    let out = canvas(w, h)
+    out.panel(0.0, 0.0, w.to_f64(), h.to_f64(), 9.0, if t.light { 0x000000 } else { t.accent }, if t.light { 32 } else { 15 }, t.accent, 0)
+    out.capsule(3.0, h.to_f64() * 0.28, 3.0, h.to_f64() * 0.72, 1.6, t.accent, 255)
+    out
+}
+
+// ---------------------------------------------------------------- the record
+
+/// Where the parts of a record of a given side are.
+@derive(Copy)
+pub struct Geometry {
+    side: u64
+    center: f64
+    outer: f64
+    r: f64
+    label: f64
+    ring_in: f64
+}
+
+pub fn geometry(side: u64) -> Geometry {
+    let outer = side.to_f64() / 2.0 - 1.0
+    let r = outer * 0.78
+    Geometry { side, center: side.to_f64() / 2.0, outer, r, label: r * 0.57, ring_in: r * 1.05 }
+}
+
+/// A steady pseudo-random number (0 to 1) for each groove.
+priv fn grain(ring: u64) -> f64 { (((ring * 2654435761) >> 9) % 1000).to_f64() / 1000.0 }
+
+/// The colour of the bare vinyl `d` from the centre, at angle `turn`.
+priv fn vinyl(d: f64, turn: f64, r: f64, accent: u32, accent2: u32) -> u32 {
+    let q = d / r
+    let noise = grain((d / 2.0).to_u64())
+    let grooved = q > 0.61 && q < 0.955 && std.f64.abs(q - 0.72) > 0.007 && std.f64.abs(q - 0.845) > 0.007
+    let level = if q > 0.982 {
+        46.0
+    } else if q >= 0.955 {
+        20.0
+    } else if q <= 0.61 {
+        13.0
+    } else if grooved {
+        13.0 + noise * 11.0
+    } else {
+        27.0
+    }
+    let v = level.to_u64()
+    let color = rgb(v, v, v + 4)
+    // Light off the grooves: two broad wedges, broken up by the grooves' own unevenness.
+    let near = std.f64.cos(2.0 * (turn + 0.82))
+    if near > 0.0 {
+        let n2 = near * near
+        let n8 = n2 * n2 * n2 * n2
+        let strength = n8 * (if grooved { 0.20 + noise * 0.22 } else { 0.16 })
+        let tint = mix(0xffffff, if std.f64.cos(turn + 0.82) > 0.0 { accent } else { accent2 }, 2, 5)
+        color = mix(color, tint, (strength * 1000.0).to_u64(), 1000)
+    }
+    color
+}
+
+/// The disc with its shadow and a breath of colour round it. It never moves.
+pub fn disc_picture(g: Geometry, t: Theme) -> Canvas {
+    let out = canvas(g.side, g.side)
+    let r = g.r
+    for y in 0..g.side {
+        let dy = y.to_f64() + 0.5 - g.center
+        for x in 0..g.side {
+            let dx = x.to_f64() + 0.5 - g.center
+            let d = std.f64.sqrt(dx * dx + dy * dy)
+            if d > g.outer * 1.02 { continue }
+            let i = y * g.side + x
+            if d > r * 0.96 {
+                let fade = clamp01(1.0 - (d - r) / (g.outer - r + 1.0))
+                out.over(i, t.accent, (fade * fade * (if t.light { 40.0 } else { 52.0 })).to_u64())
+            }
+            let sy = dy - r * 0.055
+            let sd = std.f64.sqrt(dx * dx + sy * sy)
+            if sd < r * 1.12 && d > r - 1.0 {
+                let k = clamp01((r * 1.12 - sd) / (r * 0.12))
+                out.over(i, 0x000000, (k * k * (if t.light { 70.0 } else { 150.0 })).to_u64())
+            }
+            let inside = coverage(d - r, 255)
+            if inside > 0 {
+                out.over(i, vinyl(d, std.f64.atan2(dy, dx), r, t.accent, t.accent2), inside)
+            }
+        }
+    }
+    out
+}
+
+/// The colour of a square RGB picture `side` wide at (`u`, `v`), both -1 to 1, smoothed.
+priv fn sample_at(rgb24: Vec<u8>, side: u64, u: f64, v: f64) -> u32 {
+    let most = (side - 1).to_f64()
+    let fx = clamp01(u * 0.5 + 0.5) * most
+    let fy = clamp01(v * 0.5 + 0.5) * most
+    let x = std.num.min(fx.to_u64(), side - 2)
+    let y = std.num.min(fy.to_u64(), side - 2)
+    let tx = ((fx - x.to_f64()) * 256.0).to_u64()
+    let ty = ((fy - y.to_f64()) * 256.0).to_u64()
+    let a = (y * side + x) * 3
+    let b = a + side * 3
+    let out: [u64; 3] = [0, 0, 0]
+    for k in 0..3u64 {
+        let top = rgb24[a + k].to_u64() * (256 - tx) + rgb24[a + 3 + k].to_u64() * tx
+        let low = rgb24[b + k].to_u64() * (256 - tx) + rgb24[b + 3 + k].to_u64() * tx
+        out[k] = (top * (256 - ty) + low * ty) >> 16
+    }
+    rgb(out[0], out[1], out[2])
+}
+
+/// A square picture scaled down, each pixel the average of those it covers.
+pub fn scaled(art: Vec<u8>, side: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(to * to * 3)
+    if side == 0 || art.len() != side * side * 3 { return out }
+    for y in 0..to {
+        let y0 = y * side / to
+        let y1 = std.num.max((y + 1) * side / to, y0 + 1)
+        for x in 0..to {
+            let x0 = x * side / to
+            let x1 = std.num.max((x + 1) * side / to, x0 + 1)
+            let sum: [u64; 3] = [0, 0, 0]
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    for k in 0..3u64 { sum[k] += art[(sy * side + sx) * 3 + k].to_u64() }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0)
+            for k in 0..3u64 { out.push((sum[k] / n).to_u8()) }
+        }
+    }
+    out
+}
+
+/// Turns of the label, all in one picture: the terminal shows one part at a time.
+pub const TURNS: u64 = 48
+
+@derive(Copy)
+pub struct Atlas {
+    /// Side of one frame.
+    cell: u64
+    cols: u64
+}
+
+/// How big the label's frames are and how they are laid out.
+pub fn label_layout(g: Geometry) -> Atlas {
+    let cell = std.f64.floor(g.label * 2.0).to_u64() + 3
+    Atlas { cell, cols: std.num.clamp(4096 / std.num.max(cell, 1), 1, 12) }
+}
+
+/// The label, turned `TURNS` ways, with the spindle through it.
+pub fn label_picture(g: Geometry, t: Theme, art: Vec<u8>, side: u64) -> Canvas {
+    let atlas = label_layout(g)
+    let rows = (TURNS + atlas.cols - 1) / atlas.cols
+    let out = canvas(atlas.cell * atlas.cols, atlas.cell * rows)
+    let printed = side >= 2 && art.len() == side * side * 3
+    let small: Vec<u8> = []
+    let small_side = std.num.clamp(atlas.cell, 2, std.num.max(side, 2))
+    if printed { small = scaled(art, side, small_side) }
+    let half = atlas.cell.to_f64() / 2.0
+    for turn in 0..TURNS {
+        let angle = turn.to_f64() * 6.283185307179586 / TURNS.to_f64()
+        let cos = std.f64.cos(angle)
+        let sin = std.f64.sin(angle)
+        let left = (turn % atlas.cols) * atlas.cell
+        let top = (turn / atlas.cols) * atlas.cell
+        for y in 0..atlas.cell {
+            let dy = y.to_f64() + 0.5 - half
+            for x in 0..atlas.cell {
+                let dx = x.to_f64() + 0.5 - half
+                let d = std.f64.sqrt(dx * dx + dy * dy)
+                let inside = coverage(d - g.label, 255)
+                if inside == 0 { continue }
+                let u = (dx * cos + dy * sin) / g.label
+                let v = (dy * cos - dx * sin) / g.label
+                let color = if printed {
+                    sample_at(small, small_side, u, v)
+                } else {
+                    let base = mix(t.accent, t.accent2, (clamp01(v * 0.5 + 0.5) * 100.0).to_u64(), 100)
+                    let far = u * u + v * v
+                    // A printed band, so that the turning shows.
+                    if (far > 0.40 && far < 0.50) || (std.f64.abs(v + 0.42) < 0.07 && std.f64.abs(u) < 0.42) {
+                        mix(base, 0x000000, 1, 4)
+                    } else {
+                        base
+                    }
+                }
+                if u * u + v * v > 0.945 { color = mix(color, 0x000000, 2, 5) }
+                // A highlight that stays put while the picture turns.
+                let near = std.f64.cos(std.f64.atan2(dy, dx) + 2.3)
+                if near > 0.0 { color = mix(color, 0xffffff, (near * near * near * near * (d / g.label) * 34.0).to_u64(), 255) }
+                out.over((top + y) * out.w + left + x, color, inside)
+            }
+        }
+        let cx = left.to_f64() + half
+        let cy = top.to_f64() + half
+        out.circle(cx, cy, g.r * 0.055, 0x000000, 90)
+        out.circle(cx, cy, g.r * 0.040, 0x9a9aa6, 255)
+        out.circle(cx - g.r * 0.008, cy - g.r * 0.008, g.r * 0.026, 0xe8e8f0, 255)
+        out.circle(cx, cy, g.r * 0.009, 0x2a2a32, 255)
+    }
+    out
+}
+
+pub fn ring_bars(g: Geometry) -> u64 { std.num.clamp((3.14159 * g.ring_in / 11.0).to_u64(), 14, 40) }
+
+/// Steps a bar's height moves in; smaller changes are not worth a new picture.
+pub const LEVELS: u64 = 16
+
+/// Draws the spectrum round the record, one bar for each of `levels` (0 to `LEVELS - 1`) down
+/// each side from the bottom. `dirty` lists the parts inked last time, to be wiped first.
+pub fn draw_ring(mut c: Canvas, mut dirty: Vec<(u64, u64, u64, u64)>, g: Geometry, t: Theme, levels: Vec<u64>) {
+    for r in dirty {
+        for y in r.1..r.3 {
+            for x in r.0 * 4..r.2 * 4 { c.px[y * c.w * 4 + x] = 0 }
+        }
+    }
+    dirty.clear()
+    let half = levels.len()
+    if half == 0 { return }
+    let pi = 3.141592653589793
+    let wide = std.f64.maximum(pi / half.to_f64() * g.ring_in * 0.54, 2.0)
+    let tall = std.f64.maximum(g.outer - g.ring_in, wide + 1.0)
+    for n in 0..half * 2 {
+        let k = n % half
+        let level = std.num.min(levels[k], LEVELS - 1)
+        let up = pi - (k.to_f64() + 0.5) / half.to_f64() * pi
+        let turn = if n < half { up } else { -up }
+        let len = wide + level.to_f64() / (LEVELS - 1).to_f64() * (tall - wide)
+        let near = g.ring_in + wide / 2.0
+        let far = std.f64.maximum(g.ring_in + len - wide / 2.0, near)
+        let dx = std.f64.sin(turn)
+        let dy = -std.f64.cos(turn)
+        let ax = g.center + dx * near
+        let ay = g.center + dy * near
+        let bx = g.center + dx * far
+        let by = g.center + dy * far
+        let color = mix(t.accent, t.accent2, level, LEVELS - 1)
+        c.capsule(ax, ay, bx, by, wide / 2.0, color, 130 + level * 8)
+        let x0 = std.num.min(std.f64.floor(std.f64.minimum(ax, bx) - wide).to_u64(), c.w)
+        let y0 = std.num.min(std.f64.floor(std.f64.minimum(ay, by) - wide).to_u64(), c.h)
+        let x1 = std.num.min((std.f64.maximum(ax, bx) + wide + 2.0).to_u64(), c.w)
+        let y1 = std.num.min((std.f64.maximum(ay, by) + wide + 2.0).to_u64(), c.h)
+        dirty.push((x0, y0, x1, y1))
+    }
+}
+
+/// The arm and its shadow at one position, trimmed to what was drawn; with where it goes.
+pub fn arm_picture(g: Geometry, t: Theme, progress: f64, arm: f64) -> (Canvas, u64, u64) {
+    let full = canvas(g.side, g.side)
+    paint_arm(mut full, g, t, progress, arm)
+    let left = g.side
+    let top = g.side
+    let right = 0u64
+    let bottom = 0u64
+    for y in 0..g.side {
+        for x in 0..g.side {
+            if full.px[(y * g.side + x) * 4 + 3] == 0 { continue }
+            left = std.num.min(left, x)
+            top = std.num.min(top, y)
+            right = std.num.max(right, x + 1)
+            bottom = std.num.max(bottom, y + 1)
+        }
+    }
+    if right <= left || bottom <= top { return (canvas(0, 0), 0, 0) }
+    let out = canvas(right - left, bottom - top)
+    for y in 0..out.h {
+        let from = ((top + y) * g.side + left) * 4
+        for i in 0..out.w * 4 { out.px[y * out.w * 4 + i] = full.px[from + i] }
+    }
+    (out, left, top)
+}
+
+/// The arm, from its pivot beyond the top right of the disc.
+priv fn paint_arm(mut c: Canvas, g: Geometry, t: Theme, progress: f64, arm: f64) {
+    let r = g.r
+    let px = g.center + g.outer * 0.82
+    let py = g.center - g.outer * 0.77
+    let reach = r * 1.36
+    let apart = std.f64.sqrt((px - g.center) * (px - g.center) + (py - g.center) * (py - g.center))
+    // The needle runs from the outer groove to the label's edge.
+    let groove = r * (0.94 - 0.32 * clamp01(progress))
+    let cosine = (reach * reach + apart * apart - groove * groove) / (2.0 * reach * apart)
+    let on = std.f64.atan2(std.f64.sqrt(clamp01(1.0 - cosine * cosine)), cosine)
+    let off = 0.86
+    let swing = off + (on - off) * clamp01(arm)
+    let angle = std.f64.atan2(g.center - py, g.center - px) - swing
+    let dx = std.f64.cos(angle)
+    let dy = std.f64.sin(angle)
+    let tip_x = px + dx * reach
+    let tip_y = py + dy * reach
+    let neck_x = tip_x - dx * r * 0.17
+    let neck_y = tip_y - dy * r * 0.17
+    // The head is set at an angle to the tube, toward the spindle.
+    let bent = angle + 0.36
+    let hx = neck_x + std.f64.cos(bent) * r * 0.08
+    let hy = neck_y + std.f64.sin(bent) * r * 0.08
+
+    // Shadows first, then the metal.
+    let sx = r * 0.035
+    let sy = r * 0.06
+    let dark: u64 = if t.light { 45 } else { 100 }
+    c.capsule(px + sx, py + sy, neck_x + sx, neck_y + sy, r * 0.018, 0x000000, dark)
+    c.slab(hx + sx, hy + sy, r * 0.095, r * 0.043, bent, r * 0.02, 0x000000, dark)
+    c.capsule(px - dx * r * 0.11 + sx, py - dy * r * 0.11 + sy, px - dx * r * 0.17 + sx, py - dy * r * 0.17 + sy, r * 0.06, 0x000000, dark)
+
+    c.circle(px, py, r * 0.125, 0x26262e, 255)
+    c.circle(px, py, r * 0.098, 0x6f6f7a, 255)
+    c.circle(px, py, r * 0.080, 0x34343d, 255)
+    // Counterweight.
+    c.capsule(px, py, px - dx * r * 0.15, py - dy * r * 0.15, r * 0.019, 0xb9b9c4, 255)
+    c.capsule(px - dx * r * 0.11, py - dy * r * 0.11, px - dx * r * 0.17, py - dy * r * 0.17, r * 0.056, 0x85858f, 255)
+    c.capsule(px - dx * r * 0.11 - dy * r * 0.02, py - dy * r * 0.11 + dx * r * 0.02, px - dx * r * 0.17 - dy * r * 0.02, py - dy * r * 0.17 + dx * r * 0.02, r * 0.017, 0xd2d2da, 255)
+    // Tube, with a line of light along it.
+    c.capsule(px, py, neck_x, neck_y, r * 0.020, if t.light { 0x6d6d78 } else { 0xaeaeb9 }, 255)
+    c.capsule(px, py, neck_x, neck_y, r * 0.008, 0xf2f2f8, 255)
+    c.circle(px, py, r * 0.045, 0xdcdce4, 255)
+    c.circle(px, py, r * 0.016, 0x4a4a54, 255)
+    // Head shell and cartridge.
+    c.slab(hx, hy, r * 0.098, r * 0.043, bent, r * 0.022, t.accent, 255)
+    c.slab(hx + std.f64.cos(bent) * r * 0.035, hy + std.f64.sin(bent) * r * 0.035, r * 0.045, r * 0.043, bent, r * 0.012, mix(t.accent, 0x000000, 1, 3), 255)
+    c.capsule(hx - std.f64.sin(bent) * r * 0.03, hy + std.f64.cos(bent) * r * 0.03, hx - std.f64.sin(bent) * r * 0.085, hy + std.f64.cos(bent) * r * 0.085, r * 0.008, 0xd2d2da, 255)
+}
+
+// ---------------------------------------------------------------- covers
+
+/// A square cover with rounded corners, from an RGB picture of side `side`.
+pub fn tile_picture(size: u64, art: Vec<u8>, side: u64) -> Canvas {
+    let out = canvas(size, size)
+    if side < 2 || art.len() != side * side * 3 || size < 2 { return out }
+    let small = if side > size * 2 { scaled(art, side, size * 2) } else { [] }
+    let small_side: u64 = if side > size * 2 { size * 2 } else { side }
+    let half = size.to_f64() / 2.0
+    let round = size.to_f64() * 0.16
+    for y in 0..size {
+        let dy = y.to_f64() + 0.5 - half
+        for x in 0..size {
+            let dx = x.to_f64() + 0.5 - half
+            let ox = std.f64.maximum(std.f64.abs(dx) - half + round, 0.0)
+            let oy = std.f64.maximum(std.f64.abs(dy) - half + round, 0.0)
+            let inside = coverage(std.f64.sqrt(ox * ox + oy * oy) - round, 255)
+            if inside == 0 { continue }
+            let color = if small.len() > 0 { sample_at(small, small_side, dx / half, dy / half) } else { sample_at(art, side, dx / half, dy / half) }
+            out.over(y * size + x, color, inside)
+        }
+    }
+    out
+}
+
+/// A stand-in for a missing cover: two colours of the theme and a note.
+pub fn blank_picture(size: u64, seed: u64, t: Theme) -> Canvas {
+    let out = canvas(size, size)
+    if size < 8 { return out }
+    let pairs = [(t.accent, t.accent2), (t.accent2, t.accent), (t.accent, t.good), (t.accent2, t.bad)]
+    let pair = pairs[seed % 4]
+    let s = size.to_f64()
+    let half = s / 2.0
+    let round = s * 0.16
+    for y in 0..size {
+        let dy = y.to_f64() + 0.5 - half
+        for x in 0..size {
+            let dx = x.to_f64() + 0.5 - half
+            let ox = std.f64.maximum(std.f64.abs(dx) - half + round, 0.0)
+            let oy = std.f64.maximum(std.f64.abs(dy) - half + round, 0.0)
+            let inside = coverage(std.f64.sqrt(ox * ox + oy * oy) - round, 255)
+            if inside == 0 { continue }
+            let color = mix(mix(pair.0, 0x000000, 2, 5), mix(pair.1, 0x000000, 3, 5), x + y, size * 2)
+            out.over(y * size + x, color, inside)
+        }
+    }
+    // A note.
+    let ink_color = mix(pair.0, 0xffffff, 1, 2)
+    out.circle(s * 0.40, s * 0.66, s * 0.11, ink_color, 235)
+    out.capsule(s * 0.50, s * 0.66, s * 0.50, s * 0.28, s * 0.028, ink_color, 235)
+    out.capsule(s * 0.50, s * 0.28, s * 0.66, s * 0.38, s * 0.045, ink_color, 235)
+    out
+}
+
+/// A rounded cover with a glow and shadow, for the large "cover" look.
+pub fn cover_picture(side: u64, art: Vec<u8>, art_side: u64, accent: u32) -> Canvas {
+    let out = canvas(side, side)
+    if art_side < 2 || art.len() != art_side * art_side * 3 { return out }
+    let room = side.to_f64()
+    let half = room * 0.445
+    if half < 2.0 { return out }
+    let round = half * 0.09
+    let center = room / 2.0
+    let soft = room * 0.055
+    for y in 0..side {
+        let dy = y.to_f64() + 0.5 - center
+        for x in 0..side {
+            let dx = x.to_f64() + 0.5 - center
+            let i = y * side + x
+            let ox = std.f64.maximum(std.f64.abs(dx) - half + round, 0.0)
+            let oy = std.f64.maximum(std.f64.abs(dy) - half + round, 0.0)
+            let d = std.f64.sqrt(ox * ox + oy * oy) - round
+            if d > -1.0 {
+                let glow = clamp01(1.0 - d / soft)
+                out.over(i, accent, (glow * glow * 70.0).to_u64())
+                let ly = std.f64.maximum(std.f64.abs(dy - soft * 0.5) - half + round, 0.0)
+                let shade = clamp01(1.0 - (std.f64.sqrt(ox * ox + ly * ly) - round) / soft)
+                out.over(i, 0x000000, (shade * shade * 120.0).to_u64())
+            }
+            let inside = coverage(d, 255)
+            if inside > 0 { out.over(i, sample_at(art, art_side, dx / half, dy / half), inside) }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- waveform and meters
+
+/// The song's shape as rounded bars about a middle line. `lit` is the part already heard.
+pub fn wave_picture(w: u64, h: u64, peaks: Vec<u64>, t: Theme, lit: bool) -> Canvas {
+    let out = canvas(w, h)
+    if w < 8 || h < 6 { return out }
+    let count = (w + 2) / 5
+    let middle = h.to_f64() / 2.0
+    for i in 0..count {
+        let level = if peaks.len() == PEAKS {
+            let from = i * PEAKS / count
+            let to = std.num.max((i + 1) * PEAKS / count, from + 1)
+            let sum = 0u64
+            for k in from..to { sum += peaks[std.num.min(k, PEAKS - 1)] }
+            (sum / (to - from)).to_f64() / 1000.0
+        } else {
+            0.04
+        }
+        let reach = std.f64.maximum(level * (middle - 2.0), 0.4)
+        let x = (i * 5).to_f64() + 1.6
+        let color = if lit { mix(t.accent, t.accent2, i, std.num.max(count, 2) - 1) } else { t.text }
+        out.capsule(x, middle - reach, x, middle + reach, 1.6, color, if lit { 255 } else if t.light { 90 } else { 18 })
+    }
+    out
+}
+
+/// A slim rounded bar, for volume and downloads.
+pub fn bar_picture(w: u64, h: u64, color: u32, alpha: u64) -> Canvas {
+    pill_picture(w, h, h.to_f64() / 2.0, color, alpha)
+}
+
+/// The round handle of a slider.
+pub fn knob_picture(size: u64, color: u32) -> Canvas {
+    let out = canvas(size, size)
+    let half = size.to_f64() / 2.0
+    out.circle(half, half, half - 0.5, color, 255)
+    out
+}
+
+// ---------------------------------------------------------------- buttons
+
+pub const ICON_PREV: u8 = 0
+pub const ICON_NEXT: u8 = 1
+pub const ICON_SHUFFLE: u8 = 2
+pub const ICON_REPEAT: u8 = 3
+pub const ICON_REPEAT_ONE: u8 = 4
+pub const ICON_SPEAKER: u8 = 5
+pub const ICON_MUTED: u8 = 6
+pub const ICON_SEARCH: u8 = 7
+
+/// `v` of the way along a side `s` long, from the far end when `flip`.
+priv fn side_of(flip: bool, s: f64, v: f64) -> f64 { if flip { s - v * s } else { v * s } }
+
+/// A small line icon, `size` square. Drawn rather than typed, so no font is needed.
+pub fn icon_picture(kind: u8, size: u64, color: u32, alpha: u64) -> Canvas {
+    let out = canvas(size, size)
+    if size < 8 { return out }
+    let s = size.to_f64()
+    let line = s * 0.050
+    if kind == ICON_PREV || kind == ICON_NEXT {
+        let flip = kind == ICON_NEXT
+        out.triangle(side_of(flip, s, 0.30), s * 0.50, side_of(flip, s, 0.76), s * 0.22, side_of(flip, s, 0.76), s * 0.78, color, alpha)
+        out.capsule(side_of(flip, s, 0.21), s * 0.25, side_of(flip, s, 0.21), s * 0.75, s * 0.055, color, alpha)
+    } else if kind == ICON_SHUFFLE {
+        for half in 0..2u64 {
+            let low = half == 1
+            out.capsule(s * 0.10, side_of(low, s, 0.30), s * 0.28, side_of(low, s, 0.30), line, color, alpha)
+            out.capsule(s * 0.28, side_of(low, s, 0.30), s * 0.62, side_of(low, s, 0.70), line, color, alpha)
+            out.capsule(s * 0.62, side_of(low, s, 0.70), s * 0.76, side_of(low, s, 0.70), line, color, alpha)
+            out.triangle(s * 0.92, side_of(low, s, 0.70), s * 0.74, side_of(low, s, 0.57), s * 0.74, side_of(low, s, 0.83), color, alpha)
+        }
+    } else if kind == ICON_REPEAT || kind == ICON_REPEAT_ONE {
+        out.capsule(s * 0.14, s * 0.52, s * 0.14, s * 0.42, line, color, alpha)
+        out.capsule(s * 0.14, s * 0.42, s * 0.24, s * 0.30, line, color, alpha)
+        out.capsule(s * 0.24, s * 0.30, s * 0.76, s * 0.30, line, color, alpha)
+        out.triangle(s * 0.91, s * 0.30, s * 0.72, s * 0.17, s * 0.72, s * 0.43, color, alpha)
+        out.capsule(s * 0.86, s * 0.48, s * 0.86, s * 0.58, line, color, alpha)
+        out.capsule(s * 0.86, s * 0.58, s * 0.76, s * 0.70, line, color, alpha)
+        out.capsule(s * 0.76, s * 0.70, s * 0.24, s * 0.70, line, color, alpha)
+        out.triangle(s * 0.09, s * 0.70, s * 0.28, s * 0.57, s * 0.28, s * 0.83, color, alpha)
+        if kind == ICON_REPEAT_ONE {
+            out.capsule(s * 0.52, s * 0.42, s * 0.52, s * 0.59, line, color, alpha)
+            out.capsule(s * 0.45, s * 0.46, s * 0.52, s * 0.42, line, color, alpha)
+        }
+    } else if kind == ICON_SPEAKER || kind == ICON_MUTED {
+        out.slab(s * 0.22, s * 0.50, s * 0.10, s * 0.13, 0.0, s * 0.02, color, alpha)
+        out.triangle(s * 0.20, s * 0.50, s * 0.50, s * 0.20, s * 0.50, s * 0.80, color, alpha)
+        if kind == ICON_MUTED {
+            out.capsule(s * 0.62, s * 0.38, s * 0.86, s * 0.62, line, color, alpha)
+            out.capsule(s * 0.86, s * 0.38, s * 0.62, s * 0.62, line, color, alpha)
+        } else {
+            out.capsule(s * 0.62, s * 0.40, s * 0.66, s * 0.50, line, color, alpha)
+            out.capsule(s * 0.66, s * 0.50, s * 0.62, s * 0.60, line, color, alpha)
+            out.capsule(s * 0.72, s * 0.29, s * 0.82, s * 0.50, line, color, alpha)
+            out.capsule(s * 0.82, s * 0.50, s * 0.72, s * 0.71, line, color, alpha)
+        }
+    } else if kind == ICON_SEARCH {
+        out.circle(s * 0.43, s * 0.43, s * 0.27, color, alpha)
+        out.circle(s * 0.43, s * 0.43, s * 0.19, 0x000000, alpha)
+        out.capsule(s * 0.62, s * 0.62, s * 0.82, s * 0.82, s * 0.07, color, alpha)
+    }
+    out
+}
+
+/// The mark beside the name: a tiny record.
+pub fn logo_picture(size: u64, t: Theme) -> Canvas {
+    let out = canvas(size, size)
+    if size < 8 { return out }
+    let s = size.to_f64()
+    let c = s / 2.0
+    out.circle(c, c, c - 0.5, t.accent, 255)
+    out.circle(c, c, c * 0.62, mix(t.accent, 0x000000, 3, 5), 255)
+    out.circle(c, c, c * 0.40, t.accent2, 255)
+    out.circle(c, c, c * 0.12, t.bg, 255)
+    out
+}
+
+/// The big round play or pause button.
+pub fn play_picture(size: u64, t: Theme, playing: bool) -> Canvas {
+    let out = canvas(size, size)
+    if size < 8 { return out }
+    let s = size.to_f64()
+    let mark = if luma(t.accent) > 110 { 0x101014 } else { 0xffffff }
+    out.circle(s / 2.0, s / 2.0, s / 2.0 - 0.5, t.accent, 255)
+    if playing {
+        out.capsule(s * 0.40, s * 0.35, s * 0.40, s * 0.65, s * 0.055, mark, 255)
+        out.capsule(s * 0.60, s * 0.35, s * 0.60, s * 0.65, s * 0.055, mark, 255)
+    } else {
+        out.triangle(s * 0.39, s * 0.31, s * 0.72, s * 0.50, s * 0.39, s * 0.69, mark, 255)
+    }
+    out
+}

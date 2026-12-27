@@ -1,0 +1,203 @@
+/// The sound itself, for the waveform seek bar and the spectrum. `ffmpeg` decodes the playing
+/// file to mono samples; the rest is a peak scan and a small Fourier transform.
+namespace wax
+
+pub const RATE: u64 = 22_050
+pub const FFT: u64 = 2048
+/// Peaks kept along a song; more than any screen is wide.
+pub const PEAKS: u64 = 600
+
+pub struct Sound {
+    key: str = ""
+    /// The decoded file (little-endian signed 16-bit mono). It stays on disk and is read a
+    /// window at a time: a whole song in memory would be ten megabytes.
+    path: str = ""
+    samples: u64 = 0
+    /// 0 to 1000, evenly spaced over the song.
+    peaks: Vec<u64> = []
+}
+
+pub struct Fourier {
+    cos: Vec<f64> = []
+    sin: Vec<f64> = []
+    window: Vec<f64> = []
+    order: Vec<u64> = []
+}
+
+priv fn sample(pcm: Vec<u8>, i: u64) -> i64 {
+    let v = pcm[i * 2].to_u64() | (pcm[i * 2 + 1].to_u64() << 8)
+    if v >= 32768 { v.to_i64() - 65536 } else { v.to_i64() }
+}
+
+pub fn pcm_path(d: Dirs, key: str) -> str { "${d.run}/${key}.pcm" }
+pub fn pcm_log(d: Dirs) -> str { "${d.cache}/pcm.log" }
+
+/// Only one song's samples are kept; the rest are removed first.
+priv const DECODE: str = r#"
+rm -f "$3"/*.pcm "$3"/*.pcm.tmp 2>/dev/null
+ffmpeg -nostdin -v error -y -i "$1" -vn -ac 1 -ar 22050 -f s16le "$2.tmp" && mv "$2.tmp" "$2"
+"#
+
+pub fn decode(d: Dirs, key: str, source: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let _ = delete_file(pcm_log(d))
+    launch_script(pcm_log(d), DECODE, [source.clone(), pcm_path(d, key), d.run.clone()])
+}
+
+/// Loudness in slices, stretched over the whole height: most music lives in a narrow band, so
+/// the few slices at either end are ignored.
+pub fn scale_peaks(levels: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if levels.len() < PEAKS { return out }
+    let ordered = levels.clone()
+    ordered.sort()
+    let floor = ordered[PEAKS / 25] * 3 / 5
+    let ceiling = std.num.max(ordered[PEAKS - 1 - PEAKS / 50], floor + 1)
+    for v in levels {
+        let above = if v > floor { v - floor } else { 0 }
+        out.push(std.num.min(above * 1000 / (ceiling - floor), 1000))
+    }
+    out
+}
+
+/// The mean loudness of some samples, taking every eighth.
+pub fn loudness(pcm: [u8]) -> u64 {
+    let n = pcm.len() / 2
+    let sum = 0u64
+    let count = 0u64
+    let i = 0u64
+    while i < n {
+        let v = pcm[i * 2].to_u64() | (pcm[i * 2 + 1].to_u64() << 8)
+        sum += if v >= 32768 { 65536 - v } else { v }
+        count += 1
+        i += 8
+    }
+    if count > 0 { sum / count } else { 0 }
+}
+
+/// Bytes `[at, at + len)` of an open file, or fewer at its end.
+priv fn read_part(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } {
+    into.clear()
+    try {
+        let _ = std.sys.Fs.read_at(fd, at, len, mut into)?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+/// The song's shape, from one pass over the decoded file.
+pub fn load_sound(d: Dirs, key: str) -> Sound needs { std.sys.Fs } {
+    let path = pcm_path(d, key)
+    let out = Sound { key: key.clone() }
+    try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let samples = std.sys.Fs.size(fd)? / 2
+        if samples >= PEAKS {
+            let levels: Vec<u64> = []
+            let part = std.bytes.Bytes.new()
+            for slice in 0..PEAKS {
+                let from = slice * samples / PEAKS
+                let to = (slice + 1) * samples / PEAKS
+                read_part(fd, from * 2, (to - from) * 2, mut part)
+                levels.push(loudness(part.view_of()))
+            }
+            out.peaks = scale_peaks(levels)
+            out.samples = samples
+            out.path = path.clone()
+        }
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    out
+}
+
+/// The `FFT` samples around `at` seconds, or nothing near neither end of the song.
+pub fn window_at(sound: Sound, at: f64) -> Vec<u8> needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    if sound.samples < FFT { return out }
+    let center = secs_of(at * RATE.to_f64())
+    let from = std.num.min(if center > FFT / 2 { center - FFT / 2 } else { 0 }, sound.samples - FFT)
+    let part = std.bytes.Bytes.with_capacity(FFT * 2)
+    try {
+        let fd = std.sys.Fs.open(sound.path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        read_part(fd, from * 2, FFT * 2, mut part)
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    for b in part.view_of() { out.push(b) }
+    out
+}
+
+pub fn fourier() -> Fourier {
+    let f = Fourier {}
+    let n = FFT.to_f64()
+    let tau = 6.283185307179586
+    for i in 0..FFT / 2 {
+        let a = tau * i.to_f64() / n
+        f.cos.push(std.f64.cos(a))
+        f.sin.push(std.f64.sin(a))
+    }
+    for i in 0..FFT {
+        f.window.push(0.5 - 0.5 * std.f64.cos(tau * i.to_f64() / (n - 1.0)))
+        let rev = 0u64
+        for bit in 0..11u64 {
+            rev = rev | (((i >> bit) & 1) << (10 - bit))
+        }
+        f.order.push(rev)
+    }
+    f
+}
+
+/// How loud each of `bands` frequency bands is (0 to 1) in a window of `FFT` samples. The bands
+/// are spaced by pitch, from 50 Hz up to 10 kHz.
+pub fn spectrum(f: Fourier, pcm: Vec<u8>, bands: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(bands, 0.0)
+    if bands == 0 || pcm.len() / 2 < FFT || f.order.len() != FFT { return out }
+    let re: Vec<f64> = Vec.filled(FFT, 0.0)
+    let im: Vec<f64> = Vec.filled(FFT, 0.0)
+    for i in 0..FFT {
+        re[f.order[i]] = sample(pcm, i).to_f64() / 32768.0 * f.window[i]
+    }
+    let half = 1u64
+    while half < FFT {
+        let step = FFT / (half * 2)
+        let start = 0u64
+        while start < FFT {
+            for k in 0..half {
+                let wr = f.cos[k * step]
+                let wi = -f.sin[k * step]
+                let a = start + k
+                let b = a + half
+                let tr = re[b] * wr - im[b] * wi
+                let ti = re[b] * wi + im[b] * wr
+                re[b] = re[a] - tr
+                im[b] = im[a] - ti
+                re[a] = re[a] + tr
+                im[a] = im[a] + ti
+            }
+            start += half * 2
+        }
+        half = half * 2
+    }
+    let per_bin = RATE.to_f64() / FFT.to_f64()
+    let low = 50.0
+    let ratio = 200.0
+    for band in 0..bands {
+        let lo = low * std.f64.pow(ratio, band.to_f64() / bands.to_f64())
+        let hi = low * std.f64.pow(ratio, (band + 1).to_f64() / bands.to_f64())
+        let first = std.num.max(secs_of(lo / per_bin), 1)
+        let last = std.num.min(std.num.max(secs_of(hi / per_bin), first + 1), FFT / 2)
+        let best = 0.0
+        for bin in first..last {
+            let power = re[bin] * re[bin] + im[bin] * im[bin]
+            if power > best { best = power }
+        }
+        // Decibels relative to a full-scale tone, with a lift for the quieter high end.
+        let db = 10.0 * std.f64.log10(best / (512.0 * 512.0) + 0.000000001)
+        let v = (db + 58.0 + 18.0 * band.to_f64() / bands.to_f64()) / 52.0
+        // Raised to a power: the differences between bands are what there is to see.
+        out[band] = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { std.f64.pow(v, 1.9) }
+    }
+    out
+}

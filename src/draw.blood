@@ -1,0 +1,196 @@
+/// Painting primitives over `terminal.Grid`. Every one of them clips to the screen.
+namespace wax
+
+@derive(Copy)
+pub struct Rect {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+pub fn box_at(x: u64, y: u64, w: u64, h: u64) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.holds(r: Rect, col: u64, row: u64) -> bool {
+    col >= r.x && col < r.x + r.w && row >= r.y && row < r.y + r.h
+}
+
+priv fn color(c: u32) -> terminal.Color {
+    if c == CLEAR { .Default } else { terminal.hex_color(c) }
+}
+
+pub fn ink(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_fg_bg(color(fg), color(bg))
+}
+
+pub fn strong(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_full(color(fg), color(bg), terminal.ATTR_BOLD)
+}
+
+/// One cell holding the scalar `code`.
+pub fn dot(mut g: terminal.Grid, x: u64, y: u64, code: u32, style: terminal.Style) {
+    if x >= g.cols || y >= g.rows { return }
+    terminal.put_char(mut g, x, y, std.text.Char(code), style)
+}
+
+/// Writes `s` from `(x, y)` in at most `max` columns, with an ellipsis when cut. Returns the
+/// columns used.
+pub fn put(mut g: terminal.Grid, x: u64, y: u64, max: u64, s: str, style: terminal.Style) -> u64 {
+    if max == 0 || x >= g.cols || y >= g.rows { return 0 }
+    let room = std.num.min(max, g.cols - x)
+    let clean = terminal.sanitize(s)
+    let text = fit(clean, room)
+    let used = std.num.min(width(text), room)
+    let _ = terminal.put_str_clipped(mut g, x, y, room, text, style)
+    used
+}
+
+/// Writes `s` so that it ends just before column `end`, never starting left of `min`.
+pub fn put_right(mut g: terminal.Grid, min: u64, end: u64, y: u64, s: str, style: terminal.Style) {
+    if end <= min { return }
+    let w = width(s)
+    let x = if end >= min + w { end - w } else { min }
+    let _ = put(mut g, x, y, end - x, s, style)
+}
+
+/// Writes `s` centred in the `w` columns from `x`.
+pub fn put_center(mut g: terminal.Grid, x: u64, w: u64, y: u64, s: str, style: terminal.Style) {
+    let n = width(s)
+    let left = if w > n { (w - n) / 2 } else { 0 }
+    let _ = put(mut g, x + left, y, w - left, s, style)
+}
+
+pub fn fill(mut g: terminal.Grid, r: Rect, bg: u32) {
+    for row in 0..r.h {
+        for col in 0..r.w {
+            dot(mut g, r.x + col, r.y + row, 32, ink(bg, bg))
+        }
+    }
+}
+
+/// A horizontal rule.
+pub fn rule(mut g: terminal.Grid, x: u64, y: u64, w: u64, fg: u32, bg: u32) {
+    for i in 0..w { dot(mut g, x + i, y, 0x2500, ink(fg, bg)) }
+}
+
+/// A rounded outline with a title set into its top edge. Returns the inside.
+pub fn card(mut g: terminal.Grid, t: Theme, r: Rect, title: str) -> Rect {
+    if r.w < 4 || r.h < 3 { return box_at(r.x, r.y, 0, 0) }
+    fill(mut g, r, t.surface)
+    if t.flat {
+        if title.len() > 0 { let _ = put(mut g, r.x + 2, r.y, r.w - 4, " ${title} ", strong(t.accent, t.surface)) }
+        return box_at(r.x + 2, r.y + 1, r.w - 4, r.h - 2)
+    }
+    let right = r.x + r.w - 1
+    let bottom = r.y + r.h - 1
+    let edge = ink(mix(t.accent, t.surface, 1, 2), t.surface)
+    for i in 1..r.w - 1 {
+        dot(mut g, r.x + i, r.y, 0x2500, edge)
+        dot(mut g, r.x + i, bottom, 0x2500, edge)
+    }
+    for i in 1..r.h - 1 {
+        dot(mut g, r.x, r.y + i, 0x2502, edge)
+        dot(mut g, right, r.y + i, 0x2502, edge)
+    }
+    dot(mut g, r.x, r.y, 0x256D, edge)
+    dot(mut g, right, r.y, 0x256E, edge)
+    dot(mut g, r.x, bottom, 0x2570, edge)
+    dot(mut g, right, bottom, 0x256F, edge)
+    if title.len() > 0 {
+        let _ = put(mut g, r.x + 2, r.y, r.w - 4, " ${title} ", strong(t.accent, t.surface))
+    }
+    box_at(r.x + 2, r.y + 1, r.w - 4, r.h - 2)
+}
+
+/// A thin progress line.
+pub fn meter(mut g: terminal.Grid, t: Theme, x: u64, y: u64, w: u64, permille: u64, bg: u32) {
+    if w == 0 { return }
+    let halves = (std.num.min(permille, 1000) * w * 2 + 500) / 1000
+    for i in 0..w {
+        let color = mix(t.accent, t.accent2, i, std.num.max(w, 2) - 1)
+        if halves >= (i + 1) * 2 {
+            dot(mut g, x + i, y, 0x2501, ink(color, bg))
+        } else if halves == i * 2 + 1 {
+            dot(mut g, x + i, y, 0x2578, ink(color, bg))
+        } else {
+            dot(mut g, x + i, y, 0x2501, ink(t.line, bg))
+        }
+    }
+}
+
+/// The block character with the quadrants in `mask` inked: 1 top left, 2 top right, 4 bottom
+/// left, 8 bottom right.
+priv fn quadrant_code(mask: u64) -> u32 {
+    match mask {
+        0 => 0x20, 1 => 0x2598, 2 => 0x259D, 3 => 0x2580, 4 => 0x2596, 5 => 0x258C, 6 => 0x259E, 7 => 0x259B,
+        8 => 0x2597, 9 => 0x259A, 10 => 0x2590, 11 => 0x259C, 12 => 0x2584, 13 => 0x2599, 14 => 0x259F, _ => 0x2588,
+    }
+}
+
+priv struct Split {
+    ink: u32
+    paper: u32
+    error: u64
+}
+
+/// The two colours that best stand for `c` when those in `mask` take the first.
+priv fn split(c: [u32; 4], mask: u64) -> Split {
+    let sum: [u64; 6] = [0; 6]
+    let n: [u64; 2] = [0, 0]
+    for i in 0..4u64 {
+        let g: u64 = if (mask >> i) & 1 == 1 { 0 } else { 1 }
+        n[g] += 1
+        sum[g * 3] += ((c[i] >> 16u32) & 255u32).to_u64()
+        sum[g * 3 + 1] += ((c[i] >> 8u32) & 255u32).to_u64()
+        sum[g * 3 + 2] += (c[i] & 255u32).to_u64()
+    }
+    let mean: [u32; 2] = [0, 0]
+    for g in 0..2u64 {
+        if n[g] > 0 { mean[g] = rgb(sum[g * 3] / n[g], sum[g * 3 + 1] / n[g], sum[g * 3 + 2] / n[g]) }
+    }
+    let error = 0u64
+    for i in 0..4u64 {
+        let m = mean[if (mask >> i) & 1 == 1 { 0u64 } else { 1u64 }]
+        for shift in [16u32, 8, 0] {
+            let a = ((c[i] >> shift) & 255u32).to_i64()
+            let b = ((m >> shift) & 255u32).to_i64()
+            error += ((a - b) * (a - b)).to_u64()
+        }
+    }
+    Split { ink: mean[0], paper: mean[1], error }
+}
+
+/// Four pixels in one cell, given top left, top right, bottom left, bottom right. A cell holds
+/// two colours, so the four are divided between the two that lose least. As with `pixels`, the
+/// ground is only ever the cell's background.
+pub fn quads(mut g: terminal.Grid, x: u64, y: u64, c: [u32; 4], ground: u32) {
+    let clear = 0u64
+    for i in 0..4u64 {
+        if c[i] == CLEAR { clear = clear | (1 << i) }
+    }
+    if clear != 0 {
+        // Nothing to blend with: the see-through parts stay, the rest share one colour.
+        let mask = 15 - clear
+        let shown = split(c, mask)
+        dot(mut g, x, y, quadrant_code(mask), ink(shown.ink, CLEAR))
+        return
+    }
+    if c[0] == c[1] && c[1] == c[2] && c[2] == c[3] {
+        dot(mut g, x, y, 32, ink(c[0], c[0]))
+        return
+    }
+    let best = 1u64
+    let found = split(c, 1)
+    for mask in 2..8u64 {
+        let next = split(c, mask)
+        if next.error < found.error {
+            best = mask
+            found = next
+        }
+    }
+    if found.ink == ground {
+        dot(mut g, x, y, quadrant_code(15 - best), ink(found.paper, found.ink))
+    } else {
+        dot(mut g, x, y, quadrant_code(best), ink(found.ink, found.paper))
+    }
+}

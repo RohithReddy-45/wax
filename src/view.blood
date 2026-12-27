@@ -1,0 +1,417 @@
+/// The whole frame: how the screen is divided, the header, the transport bar and the pop-ups.
+namespace wax
+
+@derive(Copy)
+pub struct Layout {
+    /// Too small for panels: a pocket player.
+    mini: bool = false
+    head: Rect
+    deck: Rect
+    list: Rect
+    bar: Rect
+}
+
+/// Divides a screen of any size. Wide screens put the record beside the list, tall narrow ones
+/// above it, and small ones give the list everything.
+pub fn layout(cols: u64, rows: u64, zen: bool) -> Layout {
+    let none = box_at(0, 0, 0, 0)
+    if cols < 44 || rows < 12 {
+        return Layout { mini: true, head: none, deck: none, list: none, bar: box_at(0, 0, cols, rows) }
+    }
+    let head_h: u64 = if rows >= 20 { 2 } else { 1 }
+    let bar_h: u64 = if rows >= 32 { 6 } else if rows >= 24 { 5 } else if rows >= 16 { 4 } else { 3 }
+    let body = rows - head_h - bar_h
+    let head = box_at(0, 0, cols, head_h)
+    let bar = box_at(0, head_h + body, cols, bar_h)
+    if zen {
+        return Layout { head, bar, list: none, deck: box_at(0, head_h, cols, body) }
+    }
+    let side: u64 = if cols >= 96 { std.num.clamp(cols * 37 / 100, 36, 66) } else if cols >= 72 { std.num.clamp(cols * 40 / 100, 30, 36) } else { 0 }
+    if side > 0 {
+        return Layout { head, bar, deck: box_at(0, head_h, side, body), list: box_at(side + 1, head_h, cols - side - 1, body) }
+    }
+    if body >= 28 {
+        let top = std.num.clamp(body * 46 / 100, 13, 24)
+        return Layout { head, bar, deck: box_at(0, head_h, cols, top), list: box_at(0, head_h + top, cols, body - top) }
+    }
+    Layout { head, bar, deck: none, list: box_at(0, head_h, cols, body) }
+}
+
+priv fn paint_header(mut g: terminal.Grid, mut a: App, r: Rect) {
+    let t = a.theme
+    let cols = r.w
+    let x = 1u64
+    let _ = put(mut g, x, 0, 2, "◉", strong(t.accent, t.bg))
+    x += 2
+    if cols >= 64 {
+        x += put(mut g, x, 0, 4, "wax", strong(t.text, t.bg)) + 3
+    } else {
+        x += 1
+    }
+    let names = if cols >= 60 { ["queue", "library", "playlists", "youtube"] } else { ["queue", "library", "lists", "yt"] }
+    let under = (0u64, 0u64)
+    for i in 0..VIEWS {
+        let name = names[i]
+        let on = i == a.view && !a.zen
+        if x + name.len() + 2 > cols { break }
+        let start = x
+        x += put(mut g, x, 0, 1, "${i + 1}", ink(if on { t.accent } else { t.dim }, t.bg)) + 1
+        x += put(mut g, x, 0, cols - x, name, if on { strong(t.text, t.bg) } else { ink(t.soft, t.bg) })
+        if on { under = (start, x - start) }
+        a.hot.push(Hot { r: box_at(start, 0, x - start, r.h), kind: HOT_TAB, n: i })
+        x += if cols >= 72 { 3 } else { 2 }
+    }
+    // What is going on behind the scenes, when there is room to say so.
+    let news = ""
+    let getting: u64 = 0
+    let percent = 0u64
+    for j in a.downloads {
+        if !j.done {
+            getting += 1
+            percent = j.percent
+        }
+    }
+    if getting > 0 {
+        news = if getting == 1 { "↓ ${percent}%" } else { "↓ ${getting} downloads" }
+    } else if a.probe_job != 0 {
+        news = "reading tags…"
+    } else if a.lib.tracks.len() > 0 {
+        news = count_of(a.lib.tracks.len(), "song")
+    }
+    if news.len() > 0 && x + width(news) + 2 < cols {
+        put_right(mut g, x, cols - 1, 0, news, ink(if getting > 0 { t.accent } else { t.dim }, t.bg))
+    }
+    if r.h >= 2 {
+        rule(mut g, 0, 1, cols, t.line, t.bg)
+        for i in 0..under.1 { dot(mut g, under.0 + i, 1, 0x2501, ink(t.accent, t.bg)) }
+    }
+}
+
+priv fn paint_button(mut g: terminal.Grid, mut a: App, x: u64, y: u64, label: str, style: terminal.Style, kind: u8) -> u64 {
+    let used = put(mut g, x, y, 6, label, style)
+    a.hot.push(Hot { r: box_at(x, y, used, 1), kind })
+    used
+}
+
+/// Shuffle, previous, play, next and repeat, centred on `middle`. `wide` spaces them out.
+priv fn paint_buttons(mut g: terminal.Grid, mut a: App, y: u64, left: u64, w: u64) {
+    let t = a.theme
+    let gap: u64 = if w >= 40 { 3 } else { 1 }
+    let again = if a.player.loop_one { "↻1" } else { "↻" }
+    let play = if a.playing() { " ❚❚ " } else { " ▶  " }
+    let total = 1 + 2 + 4 + 2 + width(again) + gap * 4
+    if total > w { return }
+    let x = left + (w - total) / 2
+    let lit = strong(t.accent, t.bg)
+    let off = ink(t.dim, t.bg)
+    x += paint_button(mut g, mut a, x, y, "⇄", if a.player.shuffled { lit } else { off }, HOT_SHUFFLE) + gap
+    x += paint_button(mut g, mut a, x, y, "◀◀", ink(t.soft, t.bg), HOT_PREV) + gap
+    x += paint_button(mut g, mut a, x, y, play, strong(if t.bg == CLEAR { 0x101014 } else { t.bg }, t.accent), HOT_PLAY) + gap
+    x += paint_button(mut g, mut a, x, y, "▶▶", ink(t.soft, t.bg), HOT_NEXT) + gap
+    let _ = paint_button(mut g, mut a, x, y, again, if a.player.loop_all || a.player.loop_one { lit } else { off }, HOT_REPEAT)
+}
+
+priv fn times(a: App) -> (str, str) {
+    if !a.player.has_current { return ("0:00", "0:00") }
+    (clock(secs_of(a.at)), clock(secs_of(a.player.duration + 0.5)))
+}
+
+priv fn paint_controls(mut g: terminal.Grid, mut a: App, y: u64, cols: u64) {
+    let t = a.theme
+    // Narrow bars have no room beside the waveform, so the time sits here.
+    let time = times(a)
+    let place = if a.player.has_current { "${a.player.index + 1} of ${a.player.queue.len()}" } else { "" }
+    let left: str = if cols >= 60 { place } else { "${time.0} / ${time.1}" }
+    let _ = put(mut g, 2, y, cols / 3, left, ink(t.dim, t.bg))
+    let used = width(left) + 3
+    let volume = if a.player.mute { "muted" } else { "${a.player.volume}%" }
+    let right: u64 = if cols >= 76 { 20 } else { 7 }
+    if cols > used + right + 14 {
+        let side = std.num.max(used, right)
+        paint_buttons(mut g, mut a, y, side, cols - side * 2)
+        let x = cols - right
+        if cols >= 76 {
+            let _ = put(mut g, x, y, 3, "vol", ink(t.dim, t.bg))
+            meter(mut g, t, x + 4, y, 10, std.num.min(a.player.volume, 100) * 10, t.bg)
+            a.hot.push(Hot { r: box_at(x + 4, y, 10, 1), kind: HOT_VOLUME })
+            put_right(mut g, x + 14, cols - 1, y, volume, ink(t.soft, t.bg))
+        } else {
+            put_right(mut g, x, cols - 1, y, volume, ink(t.soft, t.bg))
+        }
+    } else {
+        paint_buttons(mut g, mut a, y, used, if cols > used + 1 { cols - used - 1 } else { 0 })
+    }
+}
+
+priv fn hints(a: App) -> Vec<(str, str)> {
+    if a.typing == TYPE_FILTER { return [("enter", "keep"), ("esc", "clear")] }
+    if a.typing == TYPE_SEARCH { return [("enter", "go"), ("esc", "leave")] }
+    if a.zen { return [("space", "pause"), ("h l", "seek"), ("H L", "prev/next"), ("v", "look"), ("f", "lyrics"), ("z", "back"), ("?", "keys")] }
+    if a.view == V_QUEUE {
+        return [("enter", "play"), ("space", "pause"), ("d", "remove"), ("J K", "move"), ("H L", "prev/next"), ("z", "full screen"), ("?", "keys")]
+    }
+    if a.view == V_LIBRARY {
+        return [("enter", "play"), ("a", "queue"), ("A", "playlist"), ("[ ]", "group"), ("/", "filter"), ("d", "trash"), ("?", "keys")]
+    }
+    if a.view == V_LISTS {
+        return [("enter", "open"), ("a", "queue all"), ("S", "save queue"), ("d", "delete"), ("?", "keys")]
+    }
+    [("y", "search or paste"), ("enter", "download"), ("a", "stream"), ("d", "stop"), ("?", "keys")]
+}
+
+priv fn paint_hints(mut g: terminal.Grid, a: App, y: u64, cols: u64) {
+    let t = a.theme
+    if a.note.len() > 0 {
+        put_center(mut g, 1, if cols > 2 { cols - 2 } else { cols }, y, a.note, strong(t.accent2, t.bg))
+        return
+    }
+    let all = hints(a)
+    // "?" stays whatever else has to go.
+    let keep = all.len() > 0 && all[all.len() - 1].0 == "?"
+    let reserve: u64 = if keep { 8 } else { 0 }
+    let x = 2u64
+    for i in 0..all.len() {
+        let key = all[i].0
+        let what = all[i].1
+        let need = width(key) + width(what) + 4
+        let last = keep && i + 1 == all.len()
+        if x + need > cols || (!last && x + need + reserve > cols) { continue }
+        x += put(mut g, x, y, cols - x, key, strong(t.soft, t.bg)) + 1
+        x += put(mut g, x, y, cols - x, what, ink(t.dim, t.bg)) + 3
+    }
+}
+
+priv fn paint_bar(mut g: terminal.Grid, mut a: App, r: Rect, name: bool) {
+    let t = a.theme
+    let y = r.y
+    if r.h >= 4 {
+        rule(mut g, 0, y, r.w, t.line, t.bg)
+        if name && a.player.has_current {
+            let text = a.now_text()
+            let used = put(mut g, 2, y, r.w - 4, " ♪ ${text.0} ", strong(t.accent, t.bg))
+            if text.1.len() > 0 && used + 12 < r.w {
+                let _ = put(mut g, 2 + used, y, r.w - 4 - used, "${text.1} ", ink(t.soft, t.bg))
+            }
+        }
+        y += 1
+    }
+    let wave: u64 = if r.h >= 6 { 3 } else if r.h >= 5 { 2 } else { 1 }
+    // Room at each end for the time, on the line the bars stand on.
+    let ends: u64 = if r.w >= 60 { 9 } else { 2 }
+    let seek = box_at(ends, y, r.w - ends * 2, wave)
+    paint_wave(mut g, a, seek)
+    if ends > 2 {
+        let time = times(a)
+        let base = y + (if wave >= 2 { wave - 2 } else { 0 })
+        put_right(mut g, 1, ends - 2, base, time.0, strong(t.soft, t.bg))
+        let _ = put(mut g, r.w - ends + 2, base, ends - 2, time.1, ink(t.dim, t.bg))
+    }
+    a.hot.push(Hot { r: seek, kind: HOT_SEEK })
+    y += wave
+    paint_controls(mut g, mut a, y, r.w)
+    paint_hints(mut g, a, y + 1, r.w)
+}
+
+/// A pocket player for very small windows: the song, the bar and the buttons.
+priv fn paint_mini(mut g: terminal.Grid, mut a: App, r: Rect) {
+    let t = a.theme
+    if r.w < 6 || r.h == 0 { return }
+    let text = a.now_text()
+    let time = times(a)
+    let inner = r.w - 2
+    let block: u64 = if r.h >= 6 { 6 } else { r.h }
+    let y = (r.h - block) / 2
+    put_center(mut g, 1, inner, y, text.0, strong(t.text, t.bg))
+    if block >= 3 { put_center(mut g, 1, inner, y + 1, text.1, ink(t.accent2, t.bg)) }
+    if block >= 2 {
+        let line = if block >= 3 { y + 2 } else { y + 1 }
+        meter(mut g, t, 2, line, r.w - 4, secs_of(progress_of(a) * 1000.0), t.bg)
+        a.hot.push(Hot { r: box_at(2, line, r.w - 4, 1), kind: HOT_SEEK })
+    }
+    if block >= 4 { put_center(mut g, 1, inner, y + 3, "${time.0} / ${time.1}", ink(t.soft, t.bg)) }
+    if block >= 5 { paint_buttons(mut g, mut a, y + 4, 0, r.w) }
+    if block >= 6 {
+        if a.note.len() > 0 {
+            put_center(mut g, 1, inner, y + 5, a.note, ink(t.accent2, t.bg))
+        } else {
+            put_center(mut g, 1, inner, y + 5, "space · H L · q", ink(t.dim, t.bg))
+        }
+    }
+}
+
+priv fn centred(cols: u64, rows: u64, w: u64, h: u64) -> Rect {
+    let cw = std.num.min(w, cols)
+    let ch = std.num.min(h, rows)
+    box_at((cols - cw) / 2, (rows - ch) / 2, cw, ch)
+}
+
+priv fn keys_help() -> Vec<(str, str)> {
+    [
+        ("Move", ""), ("j k", "down, up"), ("g G", "top, bottom"), ("ctrl d u", "half a page"), ("enter", "play or open"),
+        ("esc", "back"), ("/", "filter"), (".", "find the playing song"), ("1 2 3 4", "switch screen"),
+        ("Play", ""), ("space", "pause"), ("h l", "back, forward 5s"), ("H L", "previous, next song"), ("- =", "quieter, louder"),
+        ("m", "mute"), ("s r", "shuffle, repeat"), ("z", "full screen"), ("v", "record, cover, bars"), ("t", "themes"), ("c", "covers in lists"),
+        ("Lists", ""), ("a", "add to queue"), ("A", "add to a playlist"), ("S", "save queue as playlist"), ("d", "remove or delete"),
+        ("J K", "move the song"), ("D", "clear the queue"), ("[ ]", "songs, artists, albums"), ("u", "look for new files"),
+        ("More", ""), ("y", "YouTube search or link"), ("f", "find lyrics online"), ("q", "close, music plays on"), ("Q", "stop and close"),
+    ]
+}
+
+priv fn paint_help(mut g: terminal.Grid, a: App, cols: u64, rows: u64) -> Rect {
+    let t = a.theme
+    let all = keys_help()
+    let two = cols >= 76 && all.len() > 0
+    let w: u64 = if two { 76 } else { std.num.min(cols, 44) }
+    // Split between headings, so no group is cut in half.
+    let split = all.len()
+    if two {
+        for i in 0..all.len() {
+            if all[i].0 == "Lists" { split = i }
+        }
+    }
+    let tall = std.num.max(split, all.len() - split) + 2
+    let r = centred(cols, rows, w, tall)
+    let inner = card(mut g, t, r, "keys · any key closes")
+    if inner.h == 0 { return r }
+    let column_w = if two { inner.w / 2 } else { inner.w }
+    for i in 0..all.len() {
+        let col: u64 = if i >= split { 1 } else { 0 }
+        let line = if i >= split { i - split } else { i }
+        if line >= inner.h { continue }
+        let x = inner.x + col * column_w
+        let y = inner.y + line
+        if all[i].1.len() == 0 {
+            let _ = put(mut g, x, y, column_w, all[i].0, strong(t.accent, t.surface))
+        } else {
+            let _ = put(mut g, x + 1, y, 10, all[i].0, strong(t.text, t.surface))
+            if column_w > 13 {
+                let _ = put(mut g, x + 12, y, column_w - 13, all[i].1, ink(t.soft, t.surface))
+            }
+        }
+    }
+    r
+}
+
+priv fn paint_ask(mut g: terminal.Grid, a: App, cols: u64, rows: u64) -> Rect {
+    let t = a.theme
+    let w = std.num.clamp(width(a.ask.text) + 6, 36, 72)
+    let r = centred(cols, rows, w, 6)
+    let inner = card(mut g, t, r, "sure?")
+    if inner.h == 0 { return r }
+    let _ = put(mut g, inner.x, inner.y + 1, inner.w, a.ask.text, ink(t.text, t.surface))
+    let answer = if a.ask.kind == ASK_LINK { "y playlist · n one song · esc neither" } else { "y yes · n no" }
+    let _ = put(mut g, inner.x, inner.y + 3, inner.w, answer, strong(t.accent, t.surface))
+    r
+}
+
+priv fn paint_picker(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) -> Rect {
+    let t = a.theme
+    if a.typing == TYPE_NAME {
+        let r = centred(cols, rows, 48, 5)
+        let inner = card(mut g, t, r, "name the playlist")
+        if inner.h == 0 { return r }
+        let _ = put(mut g, inner.x, inner.y + 1, inner.w, "${a.input}▏", strong(t.text, t.surface))
+        return r
+    }
+    let count = a.lists.len() + 1
+    let r = centred(cols, rows, 48, std.num.min(count, 12) + 4)
+    let inner = card(mut g, t, r, "add ${count_of(a.pick_songs.len(), "song")} to")
+    if inner.h < 2 { return r }
+    let c = a.pick
+    let page = inner.h - 2
+    if c.at < c.top { c.top = c.at }
+    if page > 0 && c.at >= c.top + page { c.top = c.at + 1 - page }
+    a.pick = c
+    for line in 0..page {
+        let i = c.top + line
+        if i >= count { break }
+        let selected = i == c.at
+        let bg = if selected { t.select } else { t.surface }
+        let y = inner.y + 1 + line
+        fill(mut g, box_at(inner.x, y, inner.w, 1), bg)
+        let name: str = if i == 0 { "+ new playlist" } else { a.lists[i - 1].name.clone() }
+        let _ = put(mut g, inner.x, y, 1, if selected { "▌" } else { " " }, ink(t.accent, bg))
+        let _ = put(mut g, inner.x + 2, y, inner.w - 3, name, ink(if selected { t.accent } else { t.text }, bg))
+        a.hot.push(Hot { r: box_at(inner.x, y, inner.w, 1), kind: HOT_PICK, n: i })
+    }
+    r
+}
+
+/// The theme list: moving through it shows each theme at once.
+priv fn paint_themes(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) -> Rect {
+    let t = a.theme
+    let count = theme_count()
+    let most = if rows > 10 { rows - 6 } else { rows }
+    let r = centred(cols, rows, 46, std.num.min(count + 3, most))
+    let inner = card(mut g, t, r, "theme · enter keeps · esc goes back")
+    if inner.h < 2 || inner.w < 20 { return r }
+    let c = a.theme_cursor
+    let page = inner.h - 1
+    if c.at < c.top { c.top = c.at }
+    if page > 0 && c.at >= c.top + page { c.top = c.at + 1 - page }
+    c.page = page
+    a.theme_cursor = c
+    for line in 0..page {
+        let i = c.top + line
+        if i >= count { break }
+        let selected = i == c.at
+        let y = inner.y + 1 + line
+        let name: str = if i == THEME_COVER { "follow the cover" } else { theme_name(i) }
+        let _ = put(mut g, inner.x, y, 1, if selected { "▌" } else { " " }, ink(t.accent, t.surface))
+        let _ = put(mut g, inner.x + 2, y, inner.w - 12, name, if selected { strong(t.accent, t.surface) } else { ink(t.text, t.surface) })
+        // Its colours, side by side.
+        let other = theme_at(i)
+        let shades = [other.bg, other.text, other.accent, other.accent2, other.good]
+        if i != THEME_COVER {
+            for k in 0..shades.len() {
+                dot(mut g, inner.x + inner.w - 10 + k * 2, y, 0x2588, ink(shades[k], t.surface))
+                dot(mut g, inner.x + inner.w - 9 + k * 2, y, 0x2588, ink(shades[k], t.surface))
+            }
+        }
+        a.hot.push(Hot { r: box_at(inner.x, y, inner.w, 1), kind: HOT_THEME, n: i })
+    }
+    r
+}
+
+/// Whatever pop-up is open; returns the space it takes.
+pub fn paint_popups(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) -> Rect {
+    if a.themes_open {
+        paint_themes(mut g, mut a, cols, rows)
+    } else if a.help {
+        paint_help(mut g, a, cols, rows)
+    } else if a.ask.kind != ASK_NONE {
+        paint_ask(mut g, a, cols, rows)
+    } else {
+        paint_picker(mut g, mut a, cols, rows)
+    }
+}
+
+/// Paints one frame.
+pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
+    a.hot.clear()
+    a.refresh()
+    let t = a.theme
+    fill(mut g, box_at(0, 0, cols, rows), t.bg)
+    let l = layout(cols, rows, a.zen)
+    if l.mini {
+        paint_mini(mut g, mut a, l.bar)
+    } else {
+        paint_header(mut g, mut a, l.head)
+        if l.deck.h > 0 {
+            paint_deck(mut g, a, l.deck)
+            // A hairline between the two sides.
+            if l.list.x > 0 {
+                for row in 0..l.deck.h { dot(mut g, l.list.x - 1, l.deck.y + row, 0x2502, ink(t.line, t.bg)) }
+            } else if l.list.h > 0 {
+                rule(mut g, 0, l.list.y - 1, cols, t.line, t.bg)
+            }
+        }
+        if l.list.h > 0 { paint_list(mut g, mut a, l.list) }
+        paint_bar(mut g, mut a, l.bar, l.deck.h == 0)
+    }
+    if a.help || a.ask.kind != ASK_NONE || a.picking || a.typing == TYPE_NAME || a.themes_open {
+        // Nothing underneath can be clicked.
+        a.hot.clear()
+        let _ = paint_popups(mut g, mut a, cols, rows)
+    }
+}

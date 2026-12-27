@@ -1,0 +1,153 @@
+/// Commands for scripts and window-manager key bindings, and the queue saved between runs.
+namespace wax
+
+priv fn queue_file(d: Dirs) -> str { "${d.data}/queue.m3u" }
+priv fn state_file(d: Dirs) -> str { "${d.data}/state" }
+
+pub fn save_queue(d: Dirs, p: Player) needs { std.sys.Fs } {
+    let out = ""
+    for s in p.queue {
+        out.push(s.path)
+        out.push("\n")
+    }
+    let _ = write_file(queue_file(d), out)
+}
+
+pub fn save_position(d: Dirs, p: Player) needs { std.sys.Fs } {
+    if p.has_current {
+        let _ = write_file(state_file(d), "${p.index}\t${secs_of(p.pos)}\n")
+    }
+}
+
+/// Puts the last queue back into a new player, paused where it was. Returns the position in the
+/// song to jump to once it has loaded.
+pub fn restore_queue(d: Dirs, mut p: Player) -> f64 needs { std.sys.Fs, std.os.Libc } {
+    let songs: Vec<str> = []
+    for line in read_or_empty(queue_file(d)).split("\n") {
+        if line.len() > 0 { songs.push(line.clone()) }
+    }
+    if songs.len() == 0 { return 0.0 }
+    let state = read_or_empty(state_file(d)).trim().split("\t")
+    let at = if state.len() == 2 { std.num.min(num(state[0]), songs.len() - 1) } else { 0 }
+    let pos = if state.len() == 2 { num(state[1]) } else { 0 }
+    p.set("pause", "true")
+    p.command([quoted("loadlist"), quoted(queue_file(d)), quoted("append")])
+    p.command([quoted("playlist-play-index"), "${at}"])
+    pos.to_f64()
+}
+
+/// Waits for mpv to report itself, up to a second.
+priv fn listen(mut p: Player, rounds: u64) needs { std.sys.Clock, std.os.Libc } {
+    for _i in 0..rounds {
+        std.time.sleep(std.time.millis(10))
+        let _ = p.pump()
+    }
+}
+
+priv fn out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${line}\n") ?? () }
+
+priv fn signed(text: str) -> (bool, i64) {
+    let relative = text.starts_with("+") || text.starts_with("-")
+    let digits: str = if relative { text[1..text.len()].clone() } else { text.clone() }
+    let n = num(digits).to_i64()
+    (relative, if text.starts_with("-") { -n } else { n })
+}
+
+/// Runs `wax <verb> ...`. Returns the exit status.
+pub fn remote(d: Dirs, cfg: Config, verb: str, args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Stdio, std.os.Libc,
+} {
+    let first: str = if args.len() > 0 { args[0].clone() } else { "" }
+    if verb == "get" {
+        if !is_url(first) {
+            std.sys.Stdio.eprintln("wax: get needs a link")
+            return 2
+        }
+        try { std.sys.Fs.make_dir_all(cfg.music)? } catch { std.sys.IoError { .. } => {} }
+        let whole = link_kind(first) is .Playlist
+        let job = start_download(d, wall_stamp(), cfg.music, first, whole, first, words(cfg.ytdlp_args))
+        if job.pid == 0 {
+            std.sys.Stdio.eprintln("wax: could not start the download")
+            return 1
+        }
+        out("downloading into ${cfg.music}; open wax to watch it")
+        return 0
+    }
+
+    let p = Player {}
+    let running = p.connect(socket_path(d))
+    if !running {
+        // These two can start the music again from where it was left.
+        if verb != "toggle" && verb != "add" {
+            out("wax is not playing")
+            return if verb == "status" || verb == "stop" { 0 } else { 1 }
+        }
+        if !p.ensure(d, cfg.volume, words(cfg.mpv_args)) {
+            std.sys.Stdio.eprintln("wax: mpv would not start")
+            return 1
+        }
+        let at = restore_queue(d, mut p)
+        listen(mut p, 40)
+        if at > 0.0 { p.seek_to(at) }
+    }
+    listen(mut p, 5)
+
+    if verb == "toggle" {
+        if running { p.toggle() } else { p.set("pause", "false") }
+    } else if verb == "next" {
+        p.next()
+    } else if verb == "prev" {
+        p.previous()
+    } else if verb == "stop" {
+        listen(mut p, 5)
+        if p.queue.len() > 0 {
+            save_queue(d, p)
+            save_position(d, p)
+        }
+        p.quit()
+    } else if verb == "volume" {
+        let v = signed(first)
+        if first.len() == 0 {
+            out("${p.volume}")
+        } else if v.0 {
+            p.louder(v.1)
+        } else {
+            p.set("volume", "${v.1}")
+        }
+    } else if verb == "seek" {
+        let v = signed(first)
+        if v.0 { p.seek(v.1) } else { p.seek_to(v.1.to_f64()) }
+    } else if verb == "add" {
+        if first.len() == 0 {
+            std.sys.Stdio.eprintln("wax: add needs a file or a link")
+            return 2
+        }
+        for a in args {
+            let target: str = if is_url(a) { a.clone() } else { std.path.resolve(a) ?? a.clone() }
+            if !is_url(target) && !exists(target) {
+                std.sys.Stdio.eprintln("wax: no such file: ${a}")
+                return 1
+            }
+            p.add(target, false)
+        }
+        listen(mut p, 5)
+        save_queue(d, p)
+    } else if verb == "status" {
+        listen(mut p, 10)
+        if !p.has_current || p.idle {
+            out("stopped")
+        } else {
+            let path = p.current_path()
+            let cache = parse_cache(read_or_empty("${d.cache}/library.tsv"))
+            let known = cache.lookup(path.clone())
+            let name = match move known {
+                .Some(t) => if t.artist.len() > 0 { "${t.title} - ${t.artist}" } else { t.title.clone() },
+                .None => if p.stream_title.len() > 0 { p.stream_title.clone() } else { file_stem(path) },
+            }
+            let mark = if p.paused { "paused" } else { "playing" }
+            out("${mark}: ${name} [${clock(secs_of(p.pos))}/${clock(secs_of(p.duration + 0.5))}]")
+        }
+    }
+    p.close()
+    0
+}

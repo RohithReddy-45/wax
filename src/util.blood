@@ -1,0 +1,242 @@
+/// Paths, background jobs and small text helpers.
+namespace wax
+
+pub const VERSION: str = "0.1.0"
+
+pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    let v = std.sys.Env.var(name) ?? ""
+    if v.len() > 0 { v } else { fallback.clone() }
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } { env_or("HOME", "/tmp") }
+
+/// `$var/wax`, or `~/fallback/wax` when the variable is unset.
+priv fn xdg(var: str, fallback: str) -> str needs { std.sys.Env } {
+    let base = env_or(var, "")
+    if base.len() > 0 { "${base}/wax" } else { "${home_dir()}/${fallback}/wax" }
+}
+
+/// Everything that is read and written, resolved once at start.
+pub struct Dirs {
+    home: str = ""
+    cache: str = ""
+    config: str = ""
+    data: str = ""
+    /// The player's socket and decoded audio; RAM-backed where the system offers it.
+    run: str = ""
+}
+
+pub fn find_dirs() -> Dirs needs { std.sys.Env } {
+    let run = env_or("XDG_RUNTIME_DIR", "")
+    let user = env_or("USER", "user")
+    Dirs {
+        home: home_dir(),
+        cache: xdg("XDG_CACHE_HOME", ".cache"),
+        config: xdg("XDG_CONFIG_HOME", ".config"),
+        data: xdg("XDG_DATA_HOME", ".local/share"),
+        run: if run.len() > 0 { "${run}/wax" } else { "/tmp/wax-${user}" },
+    }
+}
+
+pub fn make_dirs(d: Dirs) needs { std.sys.Fs } {
+    let jobs = "${d.cache}/jobs"
+    let art = "${d.cache}/art"
+    let thumbs = "${d.cache}/thumbs"
+    let probe = "${d.cache}/probe"
+    let small = "${d.cache}/small"
+    let lyrics = "${d.cache}/lyrics"
+    for p in [jobs.clone(), art.clone(), thumbs.clone(), probe.clone(), small.clone(), lyrics.clone(), d.config.clone(), d.data.clone(), d.run.clone()] {
+        try { std.sys.Fs.make_dir_all(p)? } catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+pub fn expand_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") {
+        let rest: str = path[1..path.len()].clone()
+        return "${home}${rest}"
+    }
+    path.replace("$$HOME", home)
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn read_or_empty(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+pub fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn delete_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+// ---------------------------------------------------------------- processes
+
+/// Appends a line giving the exit status once the command ends.
+priv const WRAP: str = r#""$@"; s=$?; echo; echo "WAXEXIT $s""#
+/// Starts the command in its own session, so it outlives us and can be stopped as a group.
+priv const LAUNCH: str = r#"log=$1; wrap=$2; shift 2; setsid sh -c "$wrap" sh "$@" </dev/null >"$log" 2>&1 & echo $!"#
+
+/// Runs `argv` to completion and returns its standard output ("" if it could not start).
+pub fn run_text(argv: Vec<str>) -> str needs { std.sys.Process } {
+    if argv.len() == 0 { return "" }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        out.stdout.clone()
+    } catch {
+        std.sys.IoError { .. } => ""
+    }
+}
+
+/// Starts `argv` in the background with its output in `log`; returns its process group, or 0.
+pub fn launch(log: str, argv: Vec<str>) -> u64 needs { std.sys.Process } {
+    let all: Vec<str> = ["sh", "-c", LAUNCH, "sh", log.clone(), WRAP]
+    for a in argv { all.push(a.clone()) }
+    num(run_text(all).trim())
+}
+
+/// `script` under `sh`, with `args` as `$1`, `$2`, ... (never pasted into the script).
+pub fn launch_script(log: str, script: str, args: Vec<str>) -> u64 needs { std.sys.Process } {
+    let all: Vec<str> = ["sh", "-c", script.clone(), "sh"]
+    for a in args { all.push(a.clone()) }
+    launch(log, all)
+}
+
+pub fn stop_group(pid: u64) needs { std.sys.Process } {
+    if pid > 1 {
+        let _ = run_text(["sh", "-c", r#"kill -TERM -- "-$1" 2>/dev/null"#, "sh", "${pid}"])
+    }
+}
+
+pub fn alive(pid: u64) -> bool needs { std.sys.Process } {
+    if pid <= 1 { return false }
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
+/// The exit status a `launch` log ends with, once it has one.
+pub fn exit_of(log: str) -> Option<u64> {
+    let lines = log.split("\n")
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if lines[i].starts_with("WAXEXIT ") {
+            let code: str = lines[i][8..lines[i].len()].clone()
+            return .Some(num(code.trim()))
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- text
+
+/// Microseconds since 1970, for names that stay unique between runs.
+pub fn wall_stamp() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    if t.ns > 0 { t.ns.to_u64() / 1000 } else { 0 }
+}
+
+pub fn num(s: str) -> u64 {
+    let n = 0u64
+    for c in s.chars() {
+        let v = c.to_u64()
+        if v < 48 || v > 57 { break }
+        if n < 1_000_000_000_000_000 { n = n * 10 + (v - 48) }
+    }
+    n
+}
+
+/// `123.45` as a number of seconds; anything unreadable is zero.
+pub fn decimal(s: str) -> f64 { std.num.parse_f64(s.trim()) ?? 0.0 }
+
+pub fn lower(s: str) -> str { std.text.lower(s) }
+
+pub fn width(s: str) -> u64 { std.text.str_width(s) }
+
+/// `s` cut to `w` columns with an ellipsis.
+pub fn fit(s: str, w: u64) -> str {
+    if width(s) <= w { return s.clone() }
+    if w == 0 { return "" }
+    ui.tokens.fit(s, w, .Right)
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// `m:ss`, or `h:mm:ss` past an hour.
+pub fn clock(secs: u64) -> str {
+    let h = secs / 3600
+    let m = (secs / 60) % 60
+    let s = secs % 60
+    if h > 0 { "${h}:${two(m)}:${two(s)}" } else { "${m}:${two(s)}" }
+}
+
+/// A rough length for a whole list: `8h 12m`, `42m`.
+pub fn span(secs: u64) -> str {
+    let h = secs / 3600
+    let m = (secs / 60) % 60
+    if h > 0 { "${h}h ${m}m" } else { "${m}m" }
+}
+
+pub fn secs_of(x: f64) -> u64 {
+    if x > 0.0 { x.to_u64() } else { 0 }
+}
+
+pub fn count_of(n: u64, one: str) -> str {
+    if n == 1 { "1 ${one}" } else { "${n} ${one}s" }
+}
+
+/// A short stable name for cache files.
+@overflow(wrap)
+pub fn hash_name(s: str) -> str {
+    let h: u64 = 0xcbf29ce484222325
+    let bytes: [u8] = s
+    for b in bytes {
+        h = (h ^ b.to_u64()) * 0x100000001b3
+    }
+    let hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let out = ""
+    for i in 0..16u64 {
+        out.push(hex[(h >> (60 - i * 4)) & 15])
+    }
+    out
+}
+
+pub fn file_stem(path: str) -> str {
+    let parts = path.split("/")
+    let name: str = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { path.clone() }
+    let bits = name.split(".")
+    if bits.len() < 2 { return name }
+    let ext = bits[bits.len() - 1].len()
+    name[0..name.len() - ext - 1].clone()
+}
+
+pub fn parent_dir(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 2 { return "." }
+    let last = parts[parts.len() - 1].len()
+    path[0..path.len() - last - 1].clone()
+}
+
+/// `path` with its extension swapped for `ext`.
+pub fn with_ext(path: str, ext: str) -> str {
+    "${parent_dir(path)}/${file_stem(path)}.${ext}"
+}
+
+pub fn is_url(s: str) -> bool { s.starts_with("http://") || s.starts_with("https://") }

@@ -1,0 +1,140 @@
+/// Lyrics from a `.lrc` or `.txt` file beside the song, or, when asked, from lrclib.net.
+namespace wax
+
+pub struct Verse {
+    at: f64
+    text: str
+}
+
+pub struct Lyrics {
+    key: str = ""
+    lines: Vec<Verse> = []
+    /// Whether the lines carry times and can follow the song.
+    synced: bool = false
+}
+
+/// The line sung at `at`: the last one that has started.
+pub fn Lyrics.current(l: Lyrics, at: f64) -> u64 {
+    let best = 0u64
+    for i in 0..l.lines.len() {
+        if l.lines[i].at <= at + 0.25 { best = i }
+    }
+    best
+}
+
+/// `mm:ss.xx` as seconds, or nothing for a tag such as `ar:`.
+priv fn stamp(tag: str) -> Option<f64> {
+    let parts = tag.split(":")
+    if parts.len() != 2 { return .None }
+    let minutes: Option<u64> = try std.num.parse_u64(parts[0])
+    if minutes.is_none() { return .None }
+    .Some((num(parts[0]) * 60).to_f64() + decimal(parts[1]))
+}
+
+pub fn parse_lyrics(text: str) -> Lyrics {
+    let timed: Vec<Verse> = []
+    let plain: Vec<Verse> = []
+    for raw in text.split("\n") {
+        let line: str = raw.trim().clone()
+        let times: Vec<f64> = []
+        let tagged = false
+        // A line may open with several times: the words are sung at each of them.
+        while line.starts_with("[") {
+            let end = line.find("]") ?? line.len()
+            if end >= line.len() { break }
+            let tag: str = line[1..end].clone()
+            if stamp(tag) is .Some(at) { times.push(at) }
+            tagged = true
+            let rest: str = line[end + 1..line.len()].clone()
+            line = rest.trim().clone()
+        }
+        if times.len() > 0 {
+            for at in times { timed.push(Verse { at, text: line.clone() }) }
+        } else if !tagged {
+            plain.push(Verse { at: 0.0, text: line.clone() })
+        }
+    }
+    if timed.len() > 0 {
+        timed.sort_by { (a: Verse, b: Verse) -> std.Ordering => if a.at < b.at { std.Ordering.Less } else if a.at > b.at { std.Ordering.Greater } else { std.Ordering.Equal } }
+        Lyrics { lines: timed, synced: true }
+    } else {
+        while plain.len() > 0 && plain[plain.len() - 1].text.len() == 0 {
+            let _ = try plain.pop()
+        }
+        Lyrics { lines: plain }
+    }
+}
+
+/// Where a song's lyrics are saved: beside the file, or in the cache for a stream.
+pub fn lyrics_path(d: Dirs, key: str, source: str) -> str {
+    if is_url(source) { "${d.cache}/lyrics/${key}.lrc" } else { with_ext(source, "lrc") }
+}
+
+pub fn find_lyrics(d: Dirs, key: str, source: str) -> Lyrics needs { std.sys.Fs } {
+    let text = read_or_empty(lyrics_path(d, key, source))
+    if text.len() == 0 && !is_url(source) {
+        text = read_or_empty(with_ext(source, "txt"))
+    }
+    let found = parse_lyrics(text)
+    found.key = key.clone()
+    found
+}
+
+priv const FETCH: str = r#"
+out=$1; title=$2; artist=$3; dur=$4
+ua='wax/0.1 (terminal music player)'
+curl -sf --max-time 10 -A "$ua" -G https://lrclib.net/api/get --data-urlencode "track_name=$title" --data-urlencode "artist_name=$artist" --data-urlencode "duration=$dur" -o "$out" ||
+    curl -sf --max-time 10 -A "$ua" -G https://lrclib.net/api/search --data-urlencode "track_name=$title" -o "$out"
+"#
+
+pub fn fetch_log(d: Dirs) -> str { "${d.cache}/lyrics.log" }
+priv fn fetch_out(d: Dirs) -> str { "${d.cache}/lyrics/found.json" }
+
+/// Asks lrclib.net, sending only the title, the lead artist and the length.
+pub fn fetch_lyrics(d: Dirs, title: str, artist: str, secs: u64) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let _ = delete_file(fetch_log(d))
+    let _ = delete_file(fetch_out(d))
+    launch_script(fetch_log(d), FETCH, [fetch_out(d), title.clone(), lead_artist(artist), "${secs}"])
+}
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(found) => found.clone().as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn length_of(v: std.json.Value) -> u64 {
+    match v.get_view("duration") {
+        .Some(found) => secs_of((found.clone().as_f64() ?? 0.0) + 0.5),
+        .None => 0,
+    }
+}
+
+/// The words in lrclib's answer: one record, or a list to choose from by length.
+pub fn words_in(json: str, secs: u64) -> str {
+    let value = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => return "" }
+    let timed = text_of(value, "syncedLyrics")
+    if timed.len() > 0 { return timed }
+    let flat = text_of(value, "plainLyrics")
+    if flat.len() > 0 { return flat }
+    let fallback = ""
+    for i in 0..value.clone().len() {
+        if value.at_view(i) is .Some(item) {
+            let entry = item.clone()
+            let length = length_of(entry)
+            if secs > 0 && (length + 8 < secs || secs + 8 < length) { continue }
+            let synced = text_of(entry, "syncedLyrics")
+            if synced.len() > 0 { return synced }
+            if fallback.len() == 0 { fallback = text_of(entry, "plainLyrics") }
+        }
+    }
+    fallback
+}
+
+/// Saves what was found beside the song. Returns whether there was anything.
+pub fn keep_lyrics(d: Dirs, key: str, source: str, secs: u64) -> bool needs { std.sys.Fs } {
+    let words = words_in(read_or_empty(fetch_out(d)), secs)
+    if words.len() == 0 { return false }
+    write_file(lyrics_path(d, key, source), words)
+}

@@ -1,0 +1,200 @@
+/// Searching and downloading with `yt-dlp`. Downloads run on their own and write a log, so they
+/// carry on if the screen is closed and are picked up again next time.
+namespace wax
+
+/// One search result.
+pub struct Hit {
+    id: str
+    secs: u64
+    by: str
+    title: str
+}
+
+pub struct Download {
+    /// The job's log; its `.job` neighbour records the process and address.
+    log: str
+    pid: u64 = 0
+    url: str = ""
+    title: str = ""
+    /// Percent of the current file.
+    percent: u64 = 0
+    speed: str = ""
+    item: u64 = 0
+    of: u64 = 0
+    saved: u64 = 0
+    skipped: u64 = 0
+    done: bool = false
+    error: str = ""
+    /// The playlist's name and videos, in order, when a whole one was asked for.
+    list: str = ""
+    ids: Vec<str> = []
+    /// Set once the library has taken in what arrived.
+    collected: bool = false
+}
+
+pub fn watch_url(id: str) -> str { "https://www.youtube.com/watch?v=${id}" }
+
+/// What a pasted address names: a single video, a playlist, or both.
+@derive(Copy, std.Eq)
+pub enum Link { Words, Video, Playlist, Either }
+
+pub fn link_kind(s: str) -> Link {
+    if !is_url(s) { return .Words }
+    let has_list = s.contains("list=")
+    let has_video = s.contains("watch?v=") || s.contains("&v=") || s.contains("youtu.be/")
+    if has_list && has_video {
+        // A "mix" goes on for ever; take the one song.
+        if s.contains("list=RD") { .Video } else { .Either }
+    } else if has_list {
+        .Playlist
+    } else {
+        .Video
+    }
+}
+
+priv const SEARCH: str = r#"yt-dlp --flat-playlist --no-warnings --print 'WAXS|%(id)s|%(duration|0)s|%(uploader,channel|)s|%(title)s' -- "ytsearch20:$1""#
+
+pub fn search_log(d: Dirs) -> str { "${d.cache}/search.log" }
+
+pub fn search(d: Dirs, words: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let _ = delete_file(search_log(d))
+    launch_script(search_log(d), SEARCH, [words.clone()])
+}
+
+pub fn parse_hits(log: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for line in log.split("\n") {
+        if !line.starts_with("WAXS|") { continue }
+        let f = line.split("|")
+        if f.len() < 5 { continue }
+        let title = f[4].clone()
+        // The title comes last and may hold bars of its own.
+        for i in 5..f.len() {
+            title.push("|")
+            title.push(f[i])
+        }
+        out.push(Hit { id: f[1].clone(), secs: num(f[2]), by: f[3].clone(), title })
+    }
+    out
+}
+
+priv const DOWNLOAD: str = r#"
+whole=$1; music=$2; archive=$3; thumbs=$4; url=$5; shift 5
+list=--no-playlist; folder=
+# A whole playlist gets a folder of its own. (yt-dlp rewrites a "/" that comes from a field.)
+[ "$whole" = 1 ] && list=--yes-playlist folder='%(playlist_title)s/'
+yt-dlp $list --flat-playlist --no-warnings --print 'WAXL|%(id)s|%(playlist_title|)s' "$@" -- "$url"
+embed=; python3 -c 'import mutagen' 2>/dev/null && embed=--embed-thumbnail
+yt-dlp $list --newline --no-colors --progress --no-quiet --no-simulate --ignore-errors \
+    -f bestaudio/best -x --embed-metadata $embed --write-thumbnail --convert-thumbnails jpg \
+    --download-archive "$archive" \
+    -o "$music/$folder%(title)s.%(ext)s" \
+    -o "thumbnail:$thumbs/%(id)s.%(ext)s" \
+    -o "pl_thumbnail:$thumbs/%(id)s.%(ext)s" \
+    --progress-template 'download:WAXP|%(progress._percent_str)s|%(progress._speed_str)s' \
+    --print 'before_dl:WAXT|%(playlist_index|0)s|%(n_entries|0)s|%(title)s' \
+    --print 'after_move:WAXF|%(filepath)s' \
+    "$@" -- "$url"
+"#
+
+pub fn jobs_dir(d: Dirs) -> str { "${d.cache}/jobs" }
+
+/// Starts a download; `extra` comes from the settings file.
+pub fn start_download(
+    d: Dirs, stamp: u64, music: str, url: str, whole: bool, title: str, extra: Vec<str>,
+) -> Download needs { std.sys.Fs, std.sys.Process } {
+    let log = "${jobs_dir(d)}/${stamp}.log"
+    let args: Vec<str> = [
+        if whole { "1" } else { "0" }, music.clone(), "${music}/archive.txt", "${d.cache}/thumbs", url.clone(),
+    ]
+    for a in extra { args.push(a.clone()) }
+    let pid = launch_script(log, DOWNLOAD, args)
+    let _ = write_file("${jobs_dir(d)}/${stamp}.job", "${pid}\n${url}\n${title}\n")
+    Download { log, pid, url: url.clone(), title: title.clone() }
+}
+
+/// Brings a download up to date from its log. Returns whether anything changed.
+pub fn Download.read_log(mut j: Download, log: str) -> bool {
+    let before = "${j.percent}.${j.item}.${j.of}.${j.saved}.${j.skipped}.${j.done}.${j.title}.${j.speed}"
+    let saved = 0u64
+    let skipped = 0u64
+    let ids: Vec<str> = []
+    let failed = 0u64
+    for line in log.split("\n") {
+        if line.starts_with("WAXP|") {
+            let f = line.split("|")
+            if f.len() >= 3 {
+                j.percent = num(f[1].trim())
+                j.speed = f[2].trim().clone()
+            }
+        } else if line.starts_with("WAXT|") {
+            let f = line.split("|")
+            if f.len() >= 4 {
+                j.item = num(f[1])
+                j.of = num(f[2])
+                j.title = f[3].clone()
+                j.percent = 0
+            }
+        } else if line.starts_with("WAXL|") {
+            let f = line.split("|")
+            if f.len() >= 3 {
+                ids.push(f[1].clone())
+                if f[2].len() > 0 && f[2] != "NA" { j.list = f[2].clone() }
+            }
+        } else if line.starts_with("WAXF|") {
+            saved += 1
+        } else if line.contains("has already been recorded in the archive") {
+            skipped += 1
+        } else if line.starts_with("ERROR:") {
+            failed += 1
+            let rest: str = line[6..line.len()].clone()
+            j.error = rest.trim().clone()
+        }
+    }
+    j.saved = saved
+    j.skipped = skipped
+    j.ids = ids
+    if exit_of(log) is .Some(code) {
+        j.done = true
+        if code == 0 && failed == 0 { j.error = "" }
+        if code != 0 && j.error.len() == 0 { j.error = "yt-dlp stopped (exit ${code})" }
+    }
+    before != "${j.percent}.${j.item}.${j.of}.${j.saved}.${j.skipped}.${j.done}.${j.title}.${j.speed}"
+}
+
+/// Downloads not yet taken in: still going, or finished while nobody was looking.
+pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<Download> = []
+    let entries = try { std.sys.Fs.list(jobs_dir(d))? } catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if !e.name.ends_with(".job") { continue }
+        let job = "${jobs_dir(d)}/${e.name}"
+        let text = read_or_empty(job)
+        let f = text.split("\n")
+        let log = with_ext(job, "log")
+        let pid = if f.len() >= 3 { num(f[0]) } else { 0 }
+        if pid > 1 && (exit_of(read_or_empty(log)).is_some() || alive(pid)) {
+            out.push(Download { log, pid, url: f[1].clone(), title: f[2].clone() })
+        } else {
+            let _ = delete_file(job)
+            let _ = delete_file(log)
+        }
+    }
+    out
+}
+
+/// Drops a video from the download record, so that a deleted song can be fetched again.
+pub fn forget_download(music: str, id: str) needs { std.sys.Fs } {
+    if id.len() == 0 { return }
+    let path = "${music}/archive.txt"
+    let text = read_or_empty(path)
+    if !text.contains(id) { return }
+    let out = ""
+    for line in text.split("\n") {
+        if line.len() > 0 && !line.ends_with(" ${id}") {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    let _ = write_file(path, out)
+}

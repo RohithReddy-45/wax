@@ -1,0 +1,178 @@
+/// Retained pictures on terminals with kitty's graphics protocol. A picture is uploaded once and
+/// then only placed, moved or cropped, so animation costs a few bytes a frame and the terminal
+/// does the compositing. All sit under the text.
+namespace wax
+
+/// One picture (or part of one) on the screen, in pixels.
+@derive(Copy, std.Eq)
+pub struct Put {
+    image: u32
+    /// Tells placements of one image apart.
+    pid: u32
+    /// The part of the image shown.
+    sx: u64
+    sy: u64
+    sw: u64
+    sh: u64
+    x: u64
+    y: u64
+    /// Depth: all negative, so that text stays on top.
+    z: i64
+    /// Cells to stretch over; 0 keeps the picture's own size.
+    cols: u64 = 0
+    rows: u64 = 0
+}
+
+priv struct Loaded {
+    slot: str
+    /// What the picture was made from; a new version replaces the old.
+    version: str
+    id: u32
+}
+
+pub struct Gfx {
+    /// Where pixel files are handed to the terminal.
+    dir: str = ""
+    cell_w: u64 = 0
+    cell_h: u64 = 0
+    loaded: Vec<Loaded> = []
+    at: Map<str, u64> = Map.new()
+    shown: Vec<Put> = []
+    last: u32 = 1000
+    /// Replaced images, freed once nothing shows them.
+    retired: Vec<u32> = []
+    /// Escape codes not yet written to the terminal.
+    out: str = ""
+    /// The arm's picture: its size and where on the record it goes.
+    arm_w: u64 = 0
+    arm_h: u64 = 0
+    arm_x: u64 = 0
+    arm_y: u64 = 0
+    /// The spectrum ring, reused from frame to frame, and the heights drawn on it.
+    ring: Canvas = Canvas { w: 0, h: 0, px: [] }
+    ring_dirty: Vec<(u64, u64, u64, u64)> = []
+    ring_frame: u64 = 0
+}
+
+pub fn base64(s: str) -> str {
+    let table = [
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V",
+        "W", "X", "Y", "Z", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+        "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "/",
+    ]
+    let b: [u8] = s
+    let out = ""
+    let i = 0u64
+    while i < b.len() {
+        let left = b.len() - i
+        let n = (b[i].to_u64() << 16) | (if left > 1 { b[i + 1].to_u64() << 8 } else { 0 }) | (if left > 2 { b[i + 2].to_u64() } else { 0 })
+        out.push(table[(n >> 18) & 63])
+        out.push(table[(n >> 12) & 63])
+        out.push(if left > 1 { table[(n >> 6) & 63] } else { "=" })
+        out.push(if left > 2 { table[n & 63] } else { "=" })
+        i += 3
+    }
+    out
+}
+
+/// Sends the ring as it now stands. The picture stays ours, to draw the next frame on.
+pub fn Gfx.upload_ring(mut g: Gfx, version: str) needs { std.sys.Fs } {
+    let picture = std.mem.replace(mut g.ring, Canvas { w: 0, h: 0, px: [] })
+    g.ring_frame += 1
+    let _ = g.upload_kept("ring", version, picture)
+    g.ring = picture
+}
+
+/// Whether the slot holds this version already.
+pub fn Gfx.has(g: Gfx, slot: str, version: str) -> bool {
+    if g.at.lookup(slot.clone()) is .Some(i) { return g.loaded[i].version == version }
+    false
+}
+
+/// The image in a slot, or 0.
+pub fn Gfx.id(g: Gfx, slot: str) -> u32 {
+    if g.at.lookup(slot.clone()) is .Some(i) { return g.loaded[i].id }
+    0
+}
+
+priv fn pixel_file(dir: str, id: u32) -> str { "${dir}/img-${id}.rgba" }
+
+/// Hands the terminal a new picture for `slot`.
+pub fn Gfx.upload(mut g: Gfx, slot: str, version: str, picture: Canvas) -> u32 needs { std.sys.Fs } {
+    g.upload_kept(slot, version, picture)
+}
+
+priv fn Gfx.upload_kept(mut g: Gfx, slot: str, version: str, picture: Canvas) -> u32 needs { std.sys.Fs } {
+    if picture.w == 0 || picture.h == 0 { return 0 }
+    g.last += 1
+    let id = g.last
+    let file = pixel_file(g.dir, id)
+    try { std.sys.Fs.write(file, picture.px)? } catch { std.sys.IoError { .. } => return 0 }
+    g.out.push("\x1b_Ga=t,f=32,s=${picture.w},v=${picture.h},t=f,i=${id},q=2;${base64(file)}\x1b\\")
+    let known: Option<u64> = g.at.lookup(slot.clone())
+    if known is .Some(i) {
+        g.retired.push(g.loaded[i].id)
+        g.loaded[i] = Loaded { slot: slot.clone(), version: version.clone(), id }
+    } else {
+        g.at.insert(slot.clone(), g.loaded.len())
+        g.loaded.push(Loaded { slot: slot.clone(), version: version.clone(), id })
+    }
+    id
+}
+
+priv fn Gfx.place(mut g: Gfx, p: Put) {
+    let w = std.num.max(g.cell_w, 1)
+    let h = std.num.max(g.cell_h, 1)
+    let stretch = if p.cols > 0 && p.rows > 0 { ",c=${p.cols},r=${p.rows}" } else { "" }
+    g.out.push("\x1b[${p.y / h + 1};${p.x / w + 1}H\x1b_Ga=p,i=${p.image},p=${p.pid},x=${p.sx},y=${p.sy},w=${p.sw},h=${p.sh},X=${p.x % w},Y=${p.y % h},z=${p.z}${stretch},C=1,q=2\x1b\\")
+}
+
+priv fn spot(p: Put) -> u64 { (p.image.to_u64() << 32) | p.pid.to_u64() }
+
+/// Makes the screen hold exactly `scene`. Only changes are said, unless `again`: when text is
+/// redrawn the terminal may scroll pictures along with it, so every one is placed afresh.
+pub fn Gfx.show(mut g: Gfx, scene: Vec<Put>, again: bool) needs { std.sys.Fs } {
+    let wanted: Map<u64, Put> = Map.new()
+    for p in scene {
+        if p.image != 0 && p.sw > 0 && p.sh > 0 { wanted.insert(spot(p), p) }
+    }
+    let had: Map<u64, Put> = Map.new()
+    for p in g.shown {
+        had.insert(spot(p), p)
+        if !wanted.contains(spot(p)) { g.out.push("\x1b_Ga=d,d=i,i=${p.image},p=${p.pid},q=2\x1b\\") }
+    }
+    let now: Vec<Put> = []
+    for p in scene {
+        if p.image == 0 || p.sw == 0 || p.sh == 0 { continue }
+        let before: Option<Put> = had.lookup(spot(p))
+        let same = if before is .Some(old) { old == p } else { false }
+        if !same || again { g.place(p) }
+        now.push(p)
+    }
+    g.shown = now
+    for id in g.retired {
+        g.out.push("\x1b_Ga=d,d=I,i=${id},q=2\x1b\\")
+        let _ = delete_file(pixel_file(g.dir, id))
+    }
+    g.retired.clear()
+}
+
+/// The codes to write, wrapped so the cursor ends where it was.
+pub fn Gfx.take(mut g: Gfx) -> str {
+    if g.out.len() == 0 { return "" }
+    let body = std.mem.replace(mut g.out, "")
+    "\x1b7${body}\x1b8"
+}
+
+/// Forgets every picture, here and in the terminal. Used on resizing and leaving.
+pub fn Gfx.reset(mut g: Gfx) needs { std.sys.Fs } {
+    g.out.push("\x1b_Ga=d,d=A,q=2\x1b\\")
+    for l in g.loaded { let _ = delete_file(pixel_file(g.dir, l.id)) }
+    for id in g.retired { let _ = delete_file(pixel_file(g.dir, id)) }
+    g.loaded.clear()
+    g.at = Map.new()
+    g.shown.clear()
+    g.retired.clear()
+    g.ring = Canvas { w: 0, h: 0, px: [] }
+    g.ring_dirty.clear()
+}

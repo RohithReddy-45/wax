@@ -1,0 +1,739 @@
+/// What is on screen and what the keys act on.
+namespace wax
+
+pub const V_QUEUE: u64 = 0
+pub const V_LIBRARY: u64 = 1
+pub const V_LISTS: u64 = 2
+pub const V_YOUTUBE: u64 = 3
+pub const VIEWS: u64 = 4
+
+pub const G_SONGS: u64 = 0
+pub const G_ARTISTS: u64 = 1
+pub const G_ALBUMS: u64 = 2
+pub const G_RECENT: u64 = 3
+
+pub const ROW_SONG: u8 = 0
+pub const ROW_GROUP: u8 = 1
+pub const ROW_LIST: u8 = 2
+pub const ROW_HIT: u8 = 3
+
+/// What typed characters go to.
+pub const TYPE_NONE: u8 = 0
+pub const TYPE_FILTER: u8 = 1
+pub const TYPE_SEARCH: u8 = 2
+pub const TYPE_NAME: u8 = 3
+
+pub const ASK_NONE: u8 = 0
+pub const ASK_TRASH: u8 = 1
+pub const ASK_DROP_LIST: u8 = 2
+pub const ASK_CLEAR: u8 = 3
+/// A link that names both a song and a playlist.
+pub const ASK_LINK: u8 = 4
+pub const ASK_CANCEL: u8 = 5
+
+/// Clickable places.
+pub const HOT_TAB: u8 = 1
+pub const HOT_ROW: u8 = 2
+pub const HOT_PLAY: u8 = 3
+pub const HOT_PREV: u8 = 4
+pub const HOT_NEXT: u8 = 5
+pub const HOT_SHUFFLE: u8 = 6
+pub const HOT_REPEAT: u8 = 7
+pub const HOT_SEEK: u8 = 8
+pub const HOT_GROUP: u8 = 9
+pub const HOT_SEARCH: u8 = 10
+pub const HOT_PICK: u8 = 11
+pub const HOT_VOLUME: u8 = 12
+pub const HOT_THEME: u8 = 13
+
+pub const BANDS: u64 = 48
+
+@derive(Copy)
+pub struct Hot {
+    r: Rect
+    kind: u8
+    n: u64 = 0
+}
+
+@derive(Copy)
+pub struct Cursor {
+    at: u64 = 0
+    top: u64 = 0
+    page: u64 = 10
+}
+
+pub struct Row {
+    kind: u8
+    /// Queue position, track, playlist or result number, by kind.
+    n: u64 = 0
+    path: str = ""
+    main: str = ""
+    sub: str = ""
+    extra: str = ""
+    right: str = ""
+}
+
+pub struct Ask {
+    kind: u8 = 0
+    text: str = ""
+    path: str = ""
+}
+
+pub struct App {
+    dirs: Dirs = Dirs {}
+    cfg: Config = Config {}
+    player: Player = Player {}
+    lib: Library = Library {}
+    lists: Vec<Playlist> = []
+
+    view: u64 = 0
+    zen: bool = false
+    help: bool = false
+    cursors: Vec<Cursor> = []
+    group: u64 = 0
+    /// The artist, album or playlist being looked into; "" at the top.
+    open_group: str = ""
+    open_list: str = ""
+    rows: Vec<Row> = []
+    stale: bool = true
+    queue_seen: u64 = 0
+    lib_seen: u64 = 0
+
+    filter: str = ""
+    typing: u8 = 0
+    input: str = ""
+    ask: Ask = Ask {}
+    picking: bool = false
+    pick: Cursor = Cursor {}
+    pick_songs: Vec<str> = []
+
+    hits: Vec<Hit> = []
+    searching: u64 = 0
+    searched: str = ""
+    downloads: Vec<Download> = []
+    /// Numbers download jobs apart.
+    stamp: u64 = 0
+
+    note: str = ""
+    note_until: u64 = 0
+    now: u64 = 0
+
+    now_key: str = ""
+    cover: Cover = Cover {}
+    sound: Sound = Sound {}
+    words: Lyrics = Lyrics {}
+    art_job: u64 = 0
+    pcm_job: u64 = 0
+    lyric_job: u64 = 0
+    probe_job: u64 = 0
+    next_poll: u64 = 0
+    loads_seen: u64 = 0
+    /// Where to jump once a restored queue has loaded.
+    resume_at: f64 = 0.0
+
+    math: Fourier = Fourier {}
+    bars: Vec<f64> = []
+    tops: Vec<f64> = []
+    spin: f64 = 0.0
+    speed: f64 = 0.0
+    arm: f64 = 0.0
+    /// The position shown, carried forward between mpv's reports.
+    at: f64 = 0.0
+    heard: f64 = 0.0
+
+    theme: Theme = theme_at(1)
+    /// Cell height over width, in hundredths.
+    aspect: u64 = 200
+    hot: Vec<Hot> = []
+    /// Set by the painter when something on screen moves, so the loop keeps drawing.
+    lively: bool = false
+    /// The terminal shows images: the screen is drawn with them.
+    images: bool = false
+    /// Only kitty draws text at twice the size.
+    big_text: bool = false
+    /// A cell's size in pixels.
+    cell_w: u64 = 0
+    cell_h: u64 = 0
+    /// What moves on the picture screen, and where.
+    anchors: Anchors = Anchors {}
+    big: Vec<Big> = []
+    /// The theme picker: open, and the theme to go back to.
+    themes_open: bool = false
+    theme_cursor: Cursor = Cursor {}
+    theme_was: u64 = 0
+    /// Small covers being made, and those still wanted.
+    thumb_job: u64 = 0
+    thumb_want: Vec<ThumbWant> = []
+    thumbs_rev: u64 = 0
+    focused: bool = true
+}
+
+pub fn App.open(move d: Dirs, move cfg: Config) -> App {
+    let a = App { dirs: d, cfg }
+    a.lib.root = a.cfg.music.clone()
+    a.cursors = [Cursor {}, Cursor {}, Cursor {}, Cursor {}]
+    a.math = fourier()
+    a.bars = Vec.filled(BANDS, 0.0)
+    a.tops = Vec.filled(BANDS, 0.0)
+    a.retheme()
+    a
+}
+
+pub fn App.retheme(mut a: App) {
+    let t = theme_at(if a.cfg.theme == THEME_COVER { 1 } else { a.cfg.theme })
+    if a.cfg.theme == THEME_COVER && a.cover.ready() && cover_colors(a.cover.rgb) is .Some(found) {
+        t.accent = readable(found.0, t.light)
+        t.accent2 = readable(found.1, t.light)
+        t.select = mix(t.bg, t.accent, 1, 5)
+    }
+    if a.cfg.see_through {
+        t.bg = CLEAR
+    }
+    a.theme = t
+}
+
+pub fn App.say(mut a: App, text: str) {
+    a.note = text.clone()
+    a.note_until = a.now + 5_000_000_000
+}
+
+pub fn App.playing(a: App) -> bool { a.player.has_current && !a.player.paused && !a.player.idle }
+
+/// The library's entry for the song being played.
+pub fn App.current(a: App) -> Option<u64> { a.lib.index_of(a.player.current_path()) }
+
+/// Title, artist and album for any path, known to the library or not.
+pub fn App.describe(a: App, path: str, fallback: str) -> (str, str, str, u64) {
+    if a.lib.index_of(path) is .Some(i) {
+        let t = a.lib.tracks[i].title.clone()
+        let by = a.lib.tracks[i].artist.clone()
+        let album = a.lib.tracks[i].album.clone()
+        return (t, by, album, a.lib.tracks[i].secs)
+    }
+    let name: str = if fallback.len() > 0 { clean_title(fallback) } else if is_url(path) { path.clone() } else { clean_title(file_stem(path)) }
+    (name, "", "", 0)
+}
+
+/// What to call the playing song.
+pub fn App.now_text(a: App) -> (str, str, str) {
+    if !a.player.has_current || a.player.index >= a.player.queue.len() { return ("Nothing playing", "", "") }
+    let song_path = a.player.queue[a.player.index].path.clone()
+    let song_title = a.player.queue[a.player.index].title.clone()
+    let fallback: str = if is_url(song_path) && a.player.stream_title.len() > 0 { a.player.stream_title.clone() } else { song_title }
+    let found = a.describe(song_path, fallback)
+    let by: str = if found.1.len() == 0 { a.player.stream_artist.clone() } else { found.1.clone() }
+    (found.0.clone(), by, found.2.clone())
+}
+
+// ---------------------------------------------------------------- rows
+
+priv fn matches(row: Row, want: Vec<str>) -> bool {
+    if want.len() == 0 { return true }
+    let hay = lower("${row.main} ${row.sub} ${row.extra}")
+    for w in want {
+        if !hay.contains(w) { return false }
+    }
+    true
+}
+
+priv fn App.song_row(a: App, path: str, fallback: str, n: u64) -> Row {
+    let found = a.describe(path, fallback)
+    let length = found.3
+    Row {
+        kind: ROW_SONG, n, path: path.clone(), main: found.0.clone(), sub: found.1.clone(), extra: found.2.clone(),
+        right: if length > 0 { clock(length) } else { "" },
+    }
+}
+
+priv fn App.track_row(a: App, i: u64) -> Row {
+    let t = a.lib.tracks[i].path.clone()
+    a.song_row(t, "", i)
+}
+
+priv fn App.all_rows(a: App) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if a.view == V_QUEUE {
+        for i in 0..a.player.queue.len() {
+            let path = a.player.queue[i].path.clone()
+            let title = a.player.queue[i].title.clone()
+            out.push(a.song_row(path, title, i))
+        }
+    } else if a.view == V_LIBRARY {
+        if a.group == G_SONGS {
+            for i in a.lib.by_title() { out.push(a.track_row(i)) }
+        } else if a.group == G_RECENT {
+            for i in a.lib.newest_first() { out.push(a.track_row(i)) }
+        } else if a.open_group.len() == 0 {
+            let found = a.lib.groups(a.group == G_ALBUMS)
+            for i in 0..found.len() {
+                out.push(Row { kind: ROW_GROUP, n: i, main: found[i].0.clone(), right: count_of(found[i].1, "song") })
+            }
+        } else {
+            for i in a.lib.in_group(a.open_group, a.group == G_ALBUMS) { out.push(a.track_row(i)) }
+        }
+    } else if a.view == V_LISTS {
+        for i in 0..a.lists.len() {
+            if a.open_list.len() == 0 {
+                out.push(Row { kind: ROW_LIST, n: i, path: a.lists[i].path.clone(), main: a.lists[i].name.clone(), right: count_of(a.lists[i].songs.len(), "song") })
+            } else if a.lists[i].name == a.open_list {
+                for j in 0..a.lists[i].songs.len() {
+                    let path = a.lists[i].songs[j].clone()
+                    out.push(a.song_row(path, "", j))
+                }
+            }
+        }
+    } else {
+        for i in 0..a.hits.len() {
+            out.push(Row {
+                kind: ROW_HIT, n: i, path: watch_url(a.hits[i].id), main: a.hits[i].title.clone(), sub: a.hits[i].by.clone(),
+                right: if a.hits[i].secs > 0 { clock(a.hits[i].secs) } else { "" },
+            })
+        }
+    }
+    out
+}
+
+/// Recomputes the list if anything it shows has changed, and keeps the cursor inside it.
+pub fn App.refresh(mut a: App) {
+    if a.queue_seen != a.player.queue_rev || a.lib_seen != a.lib.rev {
+        a.queue_seen = a.player.queue_rev
+        a.lib_seen = a.lib.rev
+        a.stale = true
+    }
+    if !a.stale { return }
+    a.stale = false
+    let want: Vec<str> = []
+    if a.view != V_YOUTUBE {
+        for w in lower(a.filter).split(" ") {
+            if w.len() > 0 { want.push(w.clone()) }
+        }
+    }
+    let rows: Vec<Row> = []
+    for r in a.all_rows() {
+        if matches(r, want) { rows.push(r.clone()) }
+    }
+    a.rows = rows
+    let last = if a.rows.len() > 0 { a.rows.len() - 1 } else { 0 }
+    a.cursors[a.view].at = std.num.min(a.cursors[a.view].at, last)
+}
+
+pub fn App.selected(a: App) -> Option<u64> {
+    let at = a.cursors[a.view].at
+    if at < a.rows.len() { .Some(at) } else { .None }
+}
+
+pub fn App.move_to(mut a: App, at: i64) {
+    let last = if a.rows.len() > 0 { a.rows.len().to_i64() - 1 } else { 0 }
+    a.cursors[a.view].at = std.num.clamp(at, 0, last).to_u64()
+}
+
+pub fn App.move_by(mut a: App, by: i64) {
+    if a.picking {
+        let next = a.pick.at.to_i64() + by
+        a.pick.at = std.num.clamp(next, 0, a.lists.len().to_i64()).to_u64()
+        return
+    }
+    let at = a.cursors[a.view].at.to_i64()
+    a.move_to(at + by)
+}
+
+pub fn App.show(mut a: App, view: u64) {
+    let next = view % VIEWS
+    a.zen = false
+    a.help = false
+    if next == a.view { return }
+    a.view = next
+    a.filter = ""
+    a.typing = TYPE_NONE
+    a.stale = true
+}
+
+pub fn App.show_group(mut a: App, group: u64) {
+    a.group = group % 4
+    a.open_group = ""
+    a.cursors[V_LIBRARY] = Cursor {}
+    a.filter = ""
+    a.stale = true
+}
+
+/// Out of a filter, a folder or a full screen, one step at a time.
+pub fn App.back(mut a: App) {
+    if a.help { a.help = false; return }
+    if a.filter.len() > 0 {
+        a.filter = ""
+        a.stale = true
+    } else if a.zen {
+        a.zen = false
+    } else if a.view == V_LIBRARY && a.open_group.len() > 0 {
+        let name = a.open_group.clone()
+        a.open_group = ""
+        a.return_to(name)
+    } else if a.view == V_LISTS && a.open_list.len() > 0 {
+        let name = a.open_list.clone()
+        a.open_list = ""
+        a.return_to(name)
+    }
+}
+
+priv fn App.return_to(mut a: App, name: str) {
+    a.stale = true
+    a.refresh()
+    for i in 0..a.rows.len() {
+        if a.rows[i].main == name { a.cursors[a.view].at = i }
+    }
+}
+
+/// Puts the cursor on the song being played.
+pub fn App.find_playing(mut a: App) {
+    let path = a.player.current_path()
+    for i in 0..a.rows.len() {
+        if a.rows[i].kind == ROW_SONG && a.rows[i].path == path {
+            a.cursors[a.view].at = i
+            if a.view != V_QUEUE || a.rows[i].n == a.player.index { return }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+/// The songs a row stands for: itself, a whole group or a whole playlist.
+pub fn App.songs_of(a: App, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if i >= a.rows.len() { return out }
+    let kind = a.rows[i].kind
+    if kind == ROW_GROUP {
+        let name = a.rows[i].main.clone()
+        for t in a.lib.in_group(name, a.group == G_ALBUMS) { out.push(a.lib.tracks[t].path.clone()) }
+    } else if kind == ROW_LIST {
+        let n = a.rows[i].n
+        if n < a.lists.len() {
+            for s in a.lists[n].songs { out.push(s.clone()) }
+        }
+    } else {
+        out.push(a.rows[i].path.clone())
+    }
+    out
+}
+
+/// Plays a song now, using the queue entry it already has if there is one.
+pub fn App.play_path(mut a: App, path: str) needs { std.os.Libc } {
+    for i in 0..a.player.queue.len() {
+        if a.player.queue[i].path == path {
+            a.player.play(i)
+            return
+        }
+    }
+    a.player.add(path, true)
+}
+
+/// Connects to the player. A new one gets the saved queue back, paused where it was.
+pub fn App.ensure_player(mut a: App) -> bool needs { std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+    if a.player.fd >= 0 { return true }
+    if a.player.connect(socket_path(a.dirs)) {
+        listen(mut a.player, 5)
+        return true
+    }
+    if !a.player.ensure(a.dirs, a.cfg.volume, words(a.cfg.mpv_args)) {
+        a.say("mpv would not start; see ${a.dirs.cache}/mpv.log")
+        return false
+    }
+    a.resume_at = restore_queue(a.dirs, mut a.player)
+    // Wait to hear the queue back, so that what follows counts from the right place.
+    listen(mut a.player, 25)
+    true
+}
+
+/// Enter: play it, open it, or fetch it.
+pub fn App.choose(mut a: App) needs {
+    std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc,
+} {
+    if a.picking {
+        a.pick_done()
+        return
+    }
+    let .Some(i) = a.selected() else { return }
+    let kind = a.rows[i].kind
+    let path = a.rows[i].path.clone()
+    let name = a.rows[i].main.clone()
+    if kind == ROW_GROUP {
+        a.open_group = name
+        a.cursors[V_LIBRARY] = Cursor {}
+        a.filter = ""
+        a.stale = true
+    } else if kind == ROW_LIST {
+        a.open_list = name
+        a.cursors[V_LISTS] = Cursor {}
+        a.filter = ""
+        a.stale = true
+    } else if kind == ROW_HIT {
+        a.download(path, false, name)
+    } else {
+        if !a.ensure_player() { return }
+        if a.view == V_QUEUE {
+            a.player.play(a.rows[i].n)
+        } else {
+            a.play_path(path)
+        }
+    }
+}
+
+/// `a`: onto the end of the queue.
+pub fn App.queue_selected(mut a: App) needs { std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+    if a.view == V_QUEUE { return }
+    let .Some(i) = a.selected() else { return }
+    if !a.ensure_player() { return }
+    let songs = a.songs_of(i)
+    for s in songs { a.player.add(s, false) }
+    let what: str = if songs.len() == 1 { a.rows[i].main.clone() } else { count_of(songs.len(), "song") }
+    a.say("queued ${what}")
+    a.move_by(1)
+}
+
+/// `d`: out of the queue or a playlist at once; anything that leaves the disk is asked about.
+pub fn App.delete_selected(mut a: App) needs { std.sys.Fs, std.os.Libc } {
+    if a.view == V_YOUTUBE {
+        for j in a.downloads {
+            if !j.done {
+                a.ask = Ask { kind: ASK_CANCEL, text: "Stop the download of \"${fit(j.title, 40)}\"?" }
+                return
+            }
+        }
+        return
+    }
+    let .Some(i) = a.selected() else { return }
+    let name = a.rows[i].main.clone()
+    let path = a.rows[i].path.clone()
+    let kind = a.rows[i].kind
+    if a.view == V_QUEUE {
+        a.player.remove(a.rows[i].n)
+    } else if kind == ROW_LIST {
+        a.ask = Ask { kind: ASK_DROP_LIST, text: "Delete the playlist \"${fit(name, 40)}\"? Its songs stay.", path }
+    } else if a.view == V_LISTS {
+        a.drop_from_list(a.rows[i].n)
+    } else if kind == ROW_SONG && !is_url(path) {
+        a.ask = Ask { kind: ASK_TRASH, text: "Move \"${fit(name, 40)}\" to the trash?", path }
+    }
+}
+
+priv fn App.drop_from_list(mut a: App, at: u64) needs { std.sys.Fs } {
+    for i in 0..a.lists.len() {
+        if a.lists[i].name != a.open_list || at >= a.lists[i].songs.len() { continue }
+        let songs: Vec<str> = []
+        for j in 0..a.lists[i].songs.len() {
+            if j != at { songs.push(a.lists[i].songs[j].clone()) }
+        }
+        let _ = write_file(a.lists[i].path, render_m3u(songs, a.cfg.music))
+        a.lists[i].songs = songs
+        a.stale = true
+    }
+}
+
+/// `J`/`K`: reorder the queue or a playlist.
+pub fn App.shift_selected(mut a: App, down: bool) needs { std.sys.Fs, std.os.Libc } {
+    if a.filter.len() > 0 { return }
+    let .Some(i) = a.selected() else { return }
+    let n = a.rows[i].n
+    if a.view == V_QUEUE {
+        a.player.shift(n, down)
+        a.move_by(if down { 1 } else { -1 })
+        return
+    }
+    if a.view != V_LISTS || a.open_list.len() == 0 { return }
+    for l in 0..a.lists.len() {
+        if a.lists[l].name != a.open_list { continue }
+        let count = a.lists[l].songs.len()
+        if (down && n + 1 >= count) || (!down && n == 0) || n >= count { return }
+        let other = if down { n + 1 } else { n - 1 }
+        let songs: Vec<str> = []
+        for j in 0..count {
+            let from = if j == n { other } else if j == other { n } else { j }
+            songs.push(a.lists[l].songs[from].clone())
+        }
+        let _ = write_file(a.lists[l].path, render_m3u(songs, a.cfg.music))
+        a.lists[l].songs = songs
+        a.stale = true
+        a.refresh()
+        a.move_by(if down { 1 } else { -1 })
+    }
+}
+
+/// `A`: choose a playlist for the selected song, group or queue entry.
+pub fn App.start_pick(mut a: App) {
+    let songs: Vec<str> = []
+    if a.zen {
+        if a.player.current_path().len() > 0 { songs.push(a.player.current_path()) }
+    } else if a.selected() is .Some(i) && a.rows[i].kind != ROW_HIT {
+        songs = a.songs_of(i)
+    }
+    if songs.len() == 0 { return }
+    a.pick_songs = songs
+    a.pick = Cursor {}
+    a.picking = true
+}
+
+/// The chosen row of the picker: the first one makes a new playlist.
+pub fn App.pick_done(mut a: App) needs { std.sys.Fs } {
+    if a.pick.at == 0 {
+        a.typing = TYPE_NAME
+        a.input = ""
+        return
+    }
+    a.picking = false
+    let l = a.pick.at - 1
+    if l >= a.lists.len() { return }
+    let songs: Vec<str> = []
+    for s in a.lists[l].songs { songs.push(s.clone()) }
+    let added = 0u64
+    for s in a.pick_songs {
+        if !songs.contains(s) {
+            songs.push(s.clone())
+            added += 1
+        }
+    }
+    let name = a.lists[l].name.clone()
+    if write_file(a.lists[l].path, render_m3u(songs, a.cfg.music)) {
+        a.lists[l].songs = songs
+        a.say("added ${count_of(added, "song")} to ${name}")
+        a.stale = true
+    }
+}
+
+pub fn App.reload_lists(mut a: App) needs { std.sys.Fs } {
+    a.lists = read_playlists(a.cfg.playlists, a.cfg.music)
+    a.stale = true
+}
+
+/// Enter in a text box.
+pub fn App.submit(mut a: App) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let text: str = a.input.trim().clone()
+    let typing = a.typing
+    a.typing = TYPE_NONE
+    if typing == TYPE_FILTER { return }
+    if text.len() == 0 {
+        a.picking = false
+        return
+    }
+    if typing == TYPE_NAME {
+        for l in a.lists {
+            if lower(l.name) == lower(list_name(text)) {
+                a.say("there is already a playlist called ${l.name}")
+                a.typing = TYPE_NAME
+                return
+            }
+        }
+        if save_playlist(a.cfg.playlists, a.cfg.music, text, a.pick_songs) {
+            a.say("saved playlist ${list_name(text)}")
+        } else {
+            a.say("could not save that playlist")
+        }
+        a.picking = false
+        a.reload_lists()
+        return
+    }
+    a.input = ""
+    a.cursors[V_YOUTUBE] = Cursor {}
+    let kind = link_kind(text)
+    if kind is .Words {
+        a.searched = text.clone()
+        a.hits = []
+        a.stale = true
+        a.searching = search(a.dirs, text)
+    } else if kind is .Either {
+        a.ask = Ask { kind: ASK_LINK, text: "That link is in a playlist. y: the whole playlist   n: this song", path: text }
+    } else {
+        a.download(text, kind is .Playlist, text)
+    }
+}
+
+pub fn App.download(mut a: App, url: str, whole: bool, title: str) needs { std.sys.Fs, std.sys.Process } {
+    for j in a.downloads {
+        if j.url == url && !j.done {
+            a.say("already downloading that")
+            return
+        }
+    }
+    try { std.sys.Fs.make_dir_all(a.cfg.music)? } catch { std.sys.IoError { .. } => {
+        a.say("cannot create ${a.cfg.music}")
+        return
+    } }
+    a.stamp += 1
+    let id = a.stamp
+    let job = start_download(a.dirs, id, a.cfg.music, url, whole, title, words(a.cfg.ytdlp_args))
+    a.downloads.push(move job)
+    a.say(if whole { "downloading the playlist" } else { "downloading" })
+}
+
+/// The answer to a yes-or-no question.
+pub fn App.answer(mut a: App, yes: bool) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let kind = a.ask.kind
+    let path = a.ask.path.clone()
+    a.ask = Ask {}
+    if kind == ASK_LINK {
+        a.download(path, yes, path)
+        return
+    }
+    if !yes { return }
+    if kind == ASK_CLEAR {
+        a.player.clear()
+    } else if kind == ASK_DROP_LIST {
+        if delete_file(path) { a.say("playlist deleted") }
+        a.open_list = ""
+        a.reload_lists()
+    } else if kind == ASK_CANCEL {
+        for i in 0..a.downloads.len() {
+            if !a.downloads[i].done {
+                stop_group(a.downloads[i].pid)
+                a.downloads[i].done = true
+                a.downloads[i].collected = true
+                a.downloads[i].error = "stopped"
+                let _ = delete_file(with_ext(a.downloads[i].log, "job"))
+                break
+            }
+        }
+    } else if kind == ASK_TRASH {
+        a.trash(path)
+    }
+}
+
+priv fn App.trash(mut a: App, path: str) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let id = if a.lib.index_of(path) is .Some(i) { video_id(a.lib.tracks[i].url) } else { "" }
+    let _ = run_text(["gio", "trash", "--", path.clone()])
+    if exists(path) {
+        a.say("could not move it to the trash, so nothing was deleted")
+        return
+    }
+    // From the end, so earlier positions stay put.
+    let i = a.player.queue.len()
+    while i > 0 {
+        i -= 1
+        if a.player.queue[i].path == path { a.player.remove(i) }
+    }
+    forget_download(a.cfg.music, id)
+    a.lib.scan(a.dirs)
+    a.lib.save(a.dirs)
+    a.say("moved to the trash")
+}
+
+/// Looks on disk again, for songs added or removed by other means.
+pub fn App.rescan(mut a: App) needs { std.sys.Fs, std.sys.Process } {
+    a.lib.scan(a.dirs)
+    if a.probe_job == 0 { a.probe_job = a.lib.probe(a.dirs) }
+    a.reload_lists()
+}
+
+pub fn App.find_words(mut a: App) needs { std.sys.Fs, std.sys.Process } {
+    if a.now_key.len() == 0 || a.lyric_job != 0 || a.words.lines.len() > 0 { return }
+    let text = a.now_text()
+    let secs = secs_of(a.player.duration + 0.5)
+    a.lyric_job = fetch_lyrics(a.dirs, text.0, text.1, secs)
+    a.say("looking for lyrics on lrclib.net")
+}
+
+pub fn App.save_queue_as(mut a: App) {
+    let songs: Vec<str> = []
+    for s in a.player.queue { songs.push(s.path.clone()) }
+    if songs.len() == 0 { return }
+    a.pick_songs = songs
+    a.typing = TYPE_NAME
+    a.input = ""
+}

@@ -1,0 +1,370 @@
+/// Keys, the mouse and pasted text.
+namespace wax
+
+@derive(Copy, std.Eq)
+pub enum Command {
+    None,
+    /// Close the screen; whatever is playing carries on.
+    Quit,
+    /// Stop the music as well.
+    Stop,
+}
+
+priv fn App.cycle_art(mut a: App) needs { std.sys.Fs } {
+    a.cfg.art = (a.cfg.art + 1) % 3
+    a.say(if a.cfg.art == ART_COVER { "cover art" } else if a.cfg.art == ART_BARS { "spectrum" } else { "record" })
+    save_config(a.dirs, a.cfg)
+}
+
+priv fn App.open_themes(mut a: App) {
+    a.themes_open = true
+    a.theme_was = a.cfg.theme
+    a.theme_cursor = Cursor { at: a.cfg.theme }
+}
+
+/// Moving through the list shows each theme straight away.
+priv fn App.preview_theme(mut a: App, at: i64) {
+    let last = theme_count().to_i64() - 1
+    a.theme_cursor.at = std.num.clamp(at, 0, last).to_u64()
+    a.cfg.theme = a.theme_cursor.at
+    a.retheme()
+}
+
+priv fn App.close_themes(mut a: App, keep: bool) needs { std.sys.Fs } {
+    a.themes_open = false
+    if keep {
+        save_config(a.dirs, a.cfg)
+    } else {
+        a.cfg.theme = a.theme_was
+        a.retheme()
+    }
+}
+
+priv fn App.toggle_rows(mut a: App) needs { std.sys.Fs } {
+    a.cfg.compact = !a.cfg.compact
+    a.say(if a.cfg.compact { "compact rows" } else { "rows with covers" })
+    save_config(a.dirs, a.cfg)
+}
+
+priv fn App.search_box(mut a: App) {
+    a.show(V_YOUTUBE)
+    a.typing = TYPE_SEARCH
+}
+
+priv fn App.cancel_typing(mut a: App) {
+    if a.typing == TYPE_FILTER {
+        a.filter = ""
+        a.stale = true
+    }
+    if a.typing == TYPE_NAME { a.picking = false }
+    a.input = ""
+    a.typing = TYPE_NONE
+}
+
+priv fn drop_last(s: str) -> str {
+    let n = 0u64
+    for _c in s.chars() { n += 1 }
+    let out = ""
+    let i = 0u64
+    for c in s.chars() {
+        i += 1
+        if i < n { out.push(std.text.from_scalar(c.to_u64().to_u32())) }
+    }
+    out
+}
+
+/// Text typed or pasted into whichever box is open.
+priv fn App.enter_text(mut a: App, text: str) {
+    if a.typing == TYPE_FILTER {
+        a.filter.push(text)
+        a.cursors[a.view] = Cursor {}
+        a.stale = true
+    } else if a.typing != TYPE_NONE {
+        a.input.push(text)
+    }
+}
+
+priv fn App.erase(mut a: App, all: bool) {
+    if a.typing == TYPE_FILTER {
+        a.filter = if all { "" } else { drop_last(a.filter) }
+        a.stale = true
+    } else {
+        a.input = if all { "" } else { drop_last(a.input) }
+    }
+}
+
+/// A paste into a box, or a link pasted anywhere.
+pub fn on_paste(mut a: App, text: str) {
+    let line: str = text.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim().clone()
+    if line.len() == 0 { return }
+    if a.typing == TYPE_NONE {
+        if !is_url(line) { return }
+        a.search_box()
+        a.input = ""
+    }
+    a.enter_text(line)
+}
+
+priv fn typing_key(mut a: App, code: u32, ctrl: bool) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    if code == terminal.KEY_ESCAPE {
+        a.cancel_typing()
+    } else if code == terminal.KEY_ENTER {
+        a.submit()
+    } else if code == terminal.KEY_BACKSPACE {
+        a.erase(ctrl)
+    } else if ctrl && (code == 'u' || code == 'w') {
+        a.erase(true)
+    } else if ctrl && code == 'c' {
+        a.cancel_typing()
+    } else if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
+        if a.typing == TYPE_FILTER { a.move_by(if code == terminal.KEY_DOWN { 1 } else { -1 }) }
+    } else if !ctrl && code >= 32 && code != 127 && code < 0x110000 && !is_special(code) {
+        a.enter_text(std.text.from_scalar(code))
+    }
+}
+
+/// Keys that type nothing share the number space with characters.
+priv fn is_special(code: u32) -> bool {
+    for k in [
+        terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_HOME,
+        terminal.KEY_END, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN, terminal.KEY_TAB,
+    ] {
+        if code == k { return true }
+    }
+    false
+}
+
+/// One key press. `code` is what the key types, or a `terminal.KEY_*` value.
+pub fn on_key(mut a: App, code: u32, mods: u8) -> Command needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc,
+} {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    // Keys may arrive faster than frames: act on the list as it is now.
+    a.refresh()
+    if a.typing != TYPE_NONE {
+        typing_key(mut a, code, ctrl)
+        return .None
+    }
+    if a.ask.kind != ASK_NONE {
+        if code == 'y' || code == 'Y' {
+            a.answer(true)
+        } else if code == 'n' || code == 'N' {
+            a.answer(false)
+        } else if code == terminal.KEY_ESCAPE || code == 'q' {
+            a.ask = Ask {}
+        }
+        return .None
+    }
+    if a.help {
+        a.help = false
+        return .None
+    }
+    if a.themes_open {
+        let at = a.theme_cursor.at.to_i64()
+        if code == 'j' || code == terminal.KEY_DOWN {
+            a.preview_theme(at + 1)
+        } else if code == 'k' || code == terminal.KEY_UP {
+            a.preview_theme(at - 1)
+        } else if code == 'g' {
+            a.preview_theme(0)
+        } else if code == 'G' {
+            a.preview_theme(theme_count().to_i64())
+        } else if code == terminal.KEY_ENTER {
+            a.close_themes(true)
+        } else if code == terminal.KEY_ESCAPE || code == 'q' || code == 't' {
+            a.close_themes(false)
+        }
+        return .None
+    }
+    if ctrl && code == 'c' { return .Quit }
+    let half = std.num.max(a.cursors[a.view].page / 2, 1).to_i64()
+    if ctrl {
+        if code == 'd' { a.move_by(half) }
+        if code == 'u' { a.move_by(-half) }
+        return .None
+    }
+    if a.picking {
+        if code == 'j' || code == terminal.KEY_DOWN {
+            a.move_by(1)
+        } else if code == 'k' || code == terminal.KEY_UP {
+            a.move_by(-1)
+        } else if code == terminal.KEY_ENTER {
+            a.pick_done()
+        } else if code == terminal.KEY_ESCAPE || code == 'q' {
+            a.picking = false
+        }
+        return .None
+    }
+
+    if code == 'q' {
+        return .Quit
+    } else if code == 'Q' {
+        return .Stop
+    } else if code == 'j' || code == terminal.KEY_DOWN {
+        a.move_by(1)
+    } else if code == 'k' || code == terminal.KEY_UP {
+        a.move_by(-1)
+    } else if code == 'g' || code == terminal.KEY_HOME {
+        a.move_to(0)
+    } else if code == 'G' || code == terminal.KEY_END {
+        a.move_to(a.rows.len().to_i64())
+    } else if code == terminal.KEY_PAGE_DOWN {
+        a.move_by(half * 2)
+    } else if code == terminal.KEY_PAGE_UP {
+        a.move_by(-half * 2)
+    } else if code == terminal.KEY_ENTER {
+        a.choose()
+    } else if code == terminal.KEY_ESCAPE || code == terminal.KEY_BACKSPACE {
+        a.back()
+    } else if code == ' ' {
+        if a.ensure_player() { a.player.toggle() }
+    } else if code == 'H' || code == '<' {
+        a.player.previous()
+    } else if code == 'L' || code == '>' {
+        a.player.next()
+    } else if code == 'h' || code == terminal.KEY_LEFT {
+        a.player.seek(-5)
+    } else if code == 'l' || code == terminal.KEY_RIGHT {
+        a.player.seek(5)
+    } else if code == '-' || code == '_' {
+        a.player.louder(-5)
+    } else if code == '=' || code == '+' {
+        a.player.louder(5)
+    } else if code == 'm' {
+        a.player.toggle_mute()
+    } else if code == 's' {
+        a.player.toggle_shuffle()
+    } else if code == 'r' {
+        a.player.cycle_repeat()
+    } else if code == 'a' {
+        a.queue_selected()
+    } else if code == 'A' {
+        a.start_pick()
+    } else if code == 'd' || code == 'x' {
+        a.delete_selected()
+    } else if code == 'D' {
+        if a.player.queue.len() > 0 {
+            a.ask = Ask { kind: ASK_CLEAR, text: "Clear the whole queue?" }
+        }
+    } else if code == 'J' {
+        a.shift_selected(true)
+    } else if code == 'K' {
+        a.shift_selected(false)
+    } else if code == 'S' {
+        a.save_queue_as()
+    } else if code == '/' {
+        if a.view == V_YOUTUBE {
+            a.typing = TYPE_SEARCH
+        } else {
+            a.zen = false
+            a.typing = TYPE_FILTER
+        }
+    } else if code == 'y' {
+        a.search_box()
+    } else if code == '[' || code == ']' {
+        a.show(V_LIBRARY)
+        a.show_group(a.group + (if code == ']' { 1 } else { 3 }))
+    } else if code >= '1' && code <= '4' {
+        a.show((code - '1').to_u64())
+    } else if code == terminal.KEY_TAB {
+        a.show(a.view + (if (mods & terminal.MOD_SHIFT) != 0 { VIEWS - 1 } else { 1 }))
+    } else if code == 'z' {
+        a.zen = !a.zen
+    } else if code == 'v' {
+        a.cycle_art()
+    } else if code == 't' {
+        a.open_themes()
+    } else if code == 'c' {
+        a.toggle_rows()
+    } else if code == 'u' {
+        a.rescan()
+        a.say("looking for new files")
+    } else if code == 'f' {
+        a.find_words()
+    } else if code == '.' {
+        a.find_playing()
+    } else if code == '?' {
+        a.help = true
+    }
+    .None
+}
+
+priv fn App.click(mut a: App, h: Hot, col: u64) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc,
+} {
+    let kind = h.kind
+    if kind == HOT_TAB {
+        a.cancel_typing()
+        a.show(h.n)
+    } else if kind == HOT_ROW {
+        // A first click points at a row, a second one acts on it.
+        if a.cursors[a.view].at == h.n {
+            a.choose()
+        } else {
+            a.move_to(h.n.to_i64())
+        }
+    } else if kind == HOT_PLAY {
+        if a.ensure_player() { a.player.toggle() }
+    } else if kind == HOT_PREV {
+        a.player.previous()
+    } else if kind == HOT_NEXT {
+        a.player.next()
+    } else if kind == HOT_SHUFFLE {
+        a.player.toggle_shuffle()
+    } else if kind == HOT_REPEAT {
+        a.player.cycle_repeat()
+    } else if kind == HOT_SEEK {
+        let part = (col - h.r.x).to_f64() / std.num.max(h.r.w - 1, 1).to_f64()
+        a.player.seek_to(part * a.player.duration)
+    } else if kind == HOT_GROUP {
+        a.show_group(h.n)
+    } else if kind == HOT_SEARCH {
+        a.typing = TYPE_SEARCH
+    } else if kind == HOT_THEME {
+        if a.theme_cursor.at == h.n {
+            a.close_themes(true)
+        } else {
+            a.preview_theme(h.n.to_i64())
+        }
+    } else if kind == HOT_PICK {
+        a.pick.at = h.n
+        a.pick_done()
+    } else if kind == HOT_VOLUME {
+        a.player.set("volume", "${(col - h.r.x + 1) * 10}")
+    }
+}
+
+pub fn on_mouse(mut a: App, kind: u8, button: u8, col: u64, row: u64) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.os.Libc,
+} {
+    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+        let down = kind == terminal.MOUSE_SCROLL_DOWN
+        if a.themes_open {
+            a.preview_theme(a.theme_cursor.at.to_i64() + (if down { 1 } else { -1 }))
+            return
+        }
+        for h in a.hot {
+            if h.kind == HOT_VOLUME && h.r.holds(col, row) {
+                a.player.louder(if down { -5 } else { 5 })
+                return
+            }
+        }
+        a.move_by(if down { 3 } else { -3 })
+        return
+    }
+    if kind != terminal.MOUSE_PRESS || button != 0 { return }
+    if a.help {
+        a.help = false
+        return
+    }
+    // What was painted last is on top.
+    let i = a.hot.len()
+    while i > 0 {
+        i -= 1
+        let h = a.hot[i]
+        if h.r.holds(col, row) {
+            a.click(h, col)
+            return
+        }
+    }
+}

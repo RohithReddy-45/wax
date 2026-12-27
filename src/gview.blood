@@ -1,0 +1,996 @@
+/// The screen for terminals that show images: pictures underneath, words on top. Painting puts
+/// the words in the grid and says where each still picture goes; what moves is added each frame
+/// by `scene_now`.
+namespace wax
+
+// Depths, all negative so that text stays above.
+priv const Z_BACK: i64 = -100
+priv const Z_CARD: i64 = -90
+priv const Z_SOFT: i64 = -80
+priv const Z_THUMB: i64 = -70
+priv const Z_WAVE: i64 = -60
+priv const Z_LIT: i64 = -59
+priv const Z_DISC: i64 = -50
+priv const Z_RING: i64 = -49
+priv const Z_LABEL: i64 = -48
+priv const Z_ARM: i64 = -47
+priv const Z_CONTROL: i64 = -40
+priv const Z_SHADE: i64 = -35
+priv const Z_EQ: i64 = -34
+priv const Z_POP: i64 = -20
+
+/// Large text, two rows high, written by the terminal itself.
+pub struct Big {
+    x: u64
+    y: u64
+    w: u64
+    text: str
+    color: u32
+}
+
+/// Where the moving parts go, in pixels.
+pub struct Anchors {
+    still: Vec<Put> = []
+    /// The record or large cover: top left and side; a side of 0 is none.
+    rx: u64 = 0
+    ry: u64 = 0
+    side: u64 = 0
+    wave_x: u64 = 0
+    wave_y: u64 = 0
+    wave_w: u64 = 0
+    wave_h: u64 = 0
+    /// The dancing bars over the playing song's cover; a height of 0 is none.
+    eq_x: u64 = 0
+    eq_y: u64 = 0
+    eq_h: u64 = 0
+}
+
+/// The panels, in cells.
+@derive(Copy)
+pub struct Panels {
+    mini: bool = false
+    head: u64 = 0
+    deck: Rect
+    list: Rect
+    bar: Rect
+}
+
+/// Divides a screen of any size. A panel of no width is not shown.
+pub fn panels(cols: u64, rows: u64, zen: bool) -> Panels {
+    let none = box_at(0, 0, 0, 0)
+    if cols < 50 || rows < 14 {
+        return Panels { mini: true, deck: box_at(0, 0, cols, rows), list: none, bar: none }
+    }
+    let head: u64 = if rows >= 24 { 3 } else if rows >= 18 { 2 } else { 1 }
+    let bar_h: u64 = if rows >= 28 { 7 } else if rows >= 20 { 6 } else { 4 }
+    let body = rows - head - bar_h
+    let wide = cols - 2
+    let bar = box_at(1, head + body, wide, bar_h)
+    if zen {
+        return Panels { head, bar, list: none, deck: box_at(1, head, wide, body) }
+    }
+    let side: u64 = if cols >= 100 { std.num.clamp(cols * 36 / 100, 38, 68) } else if cols >= 76 { 30 } else { 0 }
+    if side == 0 {
+        return Panels { head, bar, deck: none, list: box_at(1, head, wide, body) }
+    }
+    Panels { head, bar, deck: box_at(1, head, side, body), list: box_at(side + 2, head, cols - side - 3, body) }
+}
+
+priv fn whole(image: u32, pid: u32, w: u64, h: u64, x: u64, y: u64, z: i64) -> Put {
+    Put { image, pid, sx: 0, sy: 0, sw: w, sh: h, x, y, z }
+}
+
+/// Names a theme's colours, so pictures are remade when they change.
+priv fn look(t: Theme) -> str { "${t.bg}.${t.surface}.${t.accent}.${t.accent2}.${t.text}.${t.light}" }
+
+priv fn plain(color: u32, t: Theme) -> terminal.Style { ink(color, t.bg) }
+priv fn heavy(color: u32, t: Theme) -> terminal.Style { strong(color, t.bg) }
+
+/// Ink that reads on the accent colour.
+priv fn on_accent(t: Theme) -> u32 { if luma(t.accent) > 110 { 0x101014 } else { 0xffffff } }
+
+// ---------------------------------------------------------------- small pictures
+
+/// A rounded shape of a size and colour, made once.
+priv fn pill_put(
+    mut gfx: Gfx, name: str, pid: u32, x: u64, y: u64, w: u64, h: u64, radius: u64, color: u32, alpha: u64, z: i64,
+) -> Put needs { std.sys.Fs } {
+    let version = "${w}x${h}.${radius}.${color}.${alpha}"
+    let slot = "${name}.${version}"
+    if !gfx.has(slot, version) {
+        let _ = gfx.upload(slot, version, pill_picture(w, h, radius.to_f64(), color, alpha))
+    }
+    whole(gfx.id(slot), pid, w, h, x, y, z)
+}
+
+priv fn icon_put(mut gfx: Gfx, kind: u8, size: u64, color: u32, alpha: u64, x: u64, y: u64) -> Put needs { std.sys.Fs } {
+    let version = "${size}.${color}.${alpha}"
+    let slot = "icon.${kind}.${version}"
+    if !gfx.has(slot, version) {
+        let _ = gfx.upload(slot, version, icon_picture(kind, size, color, alpha))
+    }
+    whole(gfx.id(slot), 1, size, size, x, y, Z_CONTROL)
+}
+
+priv fn card_put(mut gfx: Gfx, name: str, r: Rect, t: Theme) -> Put needs { std.sys.Fs } {
+    let w = r.w * gfx.cell_w
+    let h = if r.h * gfx.cell_h > 6 { r.h * gfx.cell_h - 6 } else { 0 }
+    let version = "${w}x${h}.${look(t)}"
+    let slot = "card.${name}"
+    if w > 0 && h > 0 && !gfx.has(slot, version) {
+        let _ = gfx.upload(slot, version, card_picture(w, h, t))
+    }
+    whole(if w > 0 && h > 0 { gfx.id(slot) } else { 0 }, 1, w, h, r.x * gfx.cell_w, r.y * gfx.cell_h + 3, Z_CARD)
+}
+
+priv fn back_put(a: App, mut gfx: Gfx, cols: u64, rows: u64) -> Put needs { std.sys.Fs } {
+    let t = a.theme
+    let alpha = a.cfg.opacity * 255 / 100
+    let washed = a.cfg.theme == THEME_COVER && a.cover.ready()
+    let version = "${look(t)}.${alpha}.${if washed { a.now_key } else { "" }}"
+    if !gfx.has("back", version) {
+        if washed {
+            let _ = gfx.upload("back", version, backdrop(t, a.cover.rgb, alpha))
+        } else {
+            let none: Vec<u8> = []
+            let _ = gfx.upload("back", version, backdrop(t, none, alpha))
+        }
+    }
+    // Stretched over the whole window.
+    Put { image: gfx.id("back"), pid: 1, sx: 0, sy: 0, sw: BACK_W, sh: BACK_H, x: 0, y: 0, z: Z_BACK, cols, rows }
+}
+
+/// The cover of one list row: its own if made, else a placeholder while it is asked for.
+priv fn thumb_put(mut a: App, mut gfx: Gfx, want: ThumbWant, seed: u64, pid: u32, size: u64, x: u64, y: u64) -> Put needs { std.sys.Fs } {
+    // The size is part of the name: one cover may be on screen at two sizes.
+    let slot = "th.${want.key}.${size}"
+    let version = "${size}"
+    if want.key.len() > 0 && !gfx.has(slot, version) {
+        let file = thumb_path(a.dirs, want.key)
+        if exists(file) {
+            let bytes: Vec<u8> = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => [] }
+            if bytes.len() == THUMB * THUMB * 3 {
+                let _ = gfx.upload(slot, version, tile_picture(size, bytes, THUMB))
+            }
+        } else if a.thumb_job == 0 {
+            a.thumb_want.push(ThumbWant { key: want.key.clone(), source: want.source.clone(), video: want.video.clone() })
+        }
+    }
+    if want.key.len() > 0 && gfx.has(slot, version) { return whole(gfx.id(slot), pid, size, size, x, y, Z_THUMB) }
+    let blank = "blank.${seed % 4}.${size}"
+    let kind = "${size}.${look(a.theme)}"
+    if !gfx.has(blank, kind) { let _ = gfx.upload(blank, kind, blank_picture(size, seed, a.theme)) }
+    whole(gfx.id(blank), pid, size, size, x, y, Z_THUMB)
+}
+
+priv fn song_want(a: App, path: str) -> ThumbWant {
+    let url: str = if a.lib.index_of(path) is .Some(i) { a.lib.tracks[i].url.clone() } else { path.clone() }
+    ThumbWant { key: hash_name(path), source: if is_url(path) { "" } else { path.clone() }, video: video_id(url) }
+}
+
+priv fn row_want(a: App, i: u64) -> ThumbWant {
+    let kind = a.rows[i].kind
+    let n = a.rows[i].n
+    if kind == ROW_HIT {
+        let id: str = if n < a.hits.len() { a.hits[n].id.clone() } else { "" }
+        return ThumbWant { key: if id.len() > 0 { "y${id}" } else { "" }, video: id }
+    }
+    if kind == ROW_GROUP {
+        let songs = a.lib.in_group(a.rows[i].main, a.group == G_ALBUMS)
+        if songs.len() == 0 { return ThumbWant { key: "" } }
+        return song_want(a, a.lib.tracks[songs[0]].path)
+    }
+    if kind == ROW_LIST {
+        if n >= a.lists.len() || a.lists[n].songs.len() == 0 { return ThumbWant { key: "" } }
+        return song_want(a, a.lists[n].songs[0])
+    }
+    song_want(a, a.rows[i].path)
+}
+
+// ---------------------------------------------------------------- header
+
+priv fn top_bar(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, head: u64, cols: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    let row: u64 = if head >= 3 { 1 } else { 0 }
+    let mark = ch + 2
+    let version = "${mark}.${look(t)}"
+    if !gfx.has("logo", version) { let _ = gfx.upload("logo", version, logo_picture(mark, t)) }
+    a.anchors.still.push(whole(gfx.id("logo"), 1, mark, mark, 2 * cw, if row > 0 { row * ch - 1 } else { 0 }, Z_CONTROL))
+    let _ = put(mut g, 2 + (mark + cw - 1) / cw + 1, row, 4, "wax", heavy(t.text, t))
+    let names = ["Queue", "Library", "Playlists", "YouTube"]
+    let pad: u64 = if cols >= 76 { 3 } else { 1 }
+    let total = 0u64
+    for i in 0..VIEWS { total += names[i].len() + pad * 2 }
+    let start = if cols > total + 24 { (cols - total) / 2 } else if cols > total + 6 { 6 } else { 0 }
+    let tall = if row > 0 { ch + ch / 2 } else { ch + 2 }
+    let y = if row > 0 { row * ch + ch / 2 - tall / 2 } else { 0 }
+    a.anchors.still.push(pill_put(mut gfx, "tabs", 1, start * cw, y, total * cw, tall, tall / 2, 0x000000, if t.light { 28 } else { 90 }, Z_SOFT))
+    let x = start
+    for i in 0..VIEWS {
+        let w = names[i].len() + pad * 2
+        if x + w > cols { break }
+        let on = i == a.view && !a.zen
+        if on {
+            a.anchors.still.push(pill_put(mut gfx, "tab", 1, x * cw + 3, y + 3, w * cw - 6, tall - 6, (tall - 6) / 2, t.accent, 255, Z_SOFT + 1))
+        }
+        let style = if on { strong(on_accent(t), t.accent) } else { plain(t.soft, t) }
+        let _ = put(mut g, x + pad, row, w - pad, names[i], style)
+        a.hot.push(Hot { r: box_at(x, row, w, 1), kind: HOT_TAB, n: i })
+        x += w
+    }
+    let news = news_of(a)
+    let right = if cols >= 110 { "${news}   ? keys" } else { "?" }
+    if x + width(right) + 3 < cols {
+        put_right(mut g, x + 2, cols - 2, row, right, plain(t.dim, t))
+    }
+}
+
+/// What is going on behind the scenes.
+priv fn news_of(a: App) -> str {
+    let getting = 0u64
+    let percent = 0u64
+    for j in a.downloads {
+        if !j.done {
+            getting += 1
+            percent = j.percent
+        }
+    }
+    if getting == 1 { return "↓ ${percent}%" }
+    if getting > 1 { return "↓ ${getting} downloads" }
+    if a.probe_job != 0 { return "reading tags…" }
+    if a.lib.tracks.len() > 0 { return count_of(a.lib.tracks.len(), "song") }
+    ""
+}
+
+// ---------------------------------------------------------------- now playing
+
+/// The title, large where the terminal can, centred or from the left of `r`.
+priv fn paint_title(mut g: terminal.Grid, mut a: App, r: Rect, text: str, centred: bool) -> u64 {
+    let t = a.theme
+    if r.w == 0 || r.h == 0 { return 0 }
+    if a.big_text && r.h >= 2 && r.w >= 16 {
+        let fitted = fit(text, r.w / 2)
+        let used = width(fitted) * 2
+        let x = r.x + (if centred && r.w > used { (r.w - used) / 2 } else { 0 })
+        a.big.push(Big { x, y: r.y, w: std.num.min(used, r.w), text: fitted, color: t.text })
+        return 2
+    }
+    if centred {
+        put_center(mut g, r.x, r.w, r.y, text, heavy(t.text, t))
+    } else {
+        let _ = put(mut g, r.x, r.y, r.w, text, heavy(t.text, t))
+    }
+    1
+}
+
+/// Title, performer and album under or beside the picture. Returns the rows used.
+priv fn paint_meta(mut g: terminal.Grid, mut a: App, r: Rect, centred: bool) -> u64 {
+    let t = a.theme
+    let text = a.now_text()
+    let y = paint_title(mut g, mut a, r, text.0, centred)
+    let lines = [text.1.clone(), text.2.clone()]
+    for i in 0..2u64 {
+        let line = lines[i].clone()
+        if line.len() == 0 || y >= r.h { continue }
+        // An album named after its only song says nothing new.
+        if i == 1 && lower(line) == lower(text.0) { continue }
+        let style = if i == 0 { plain(t.accent2, t) } else { plain(t.dim, t) }
+        if centred {
+            put_center(mut g, r.x, r.w, r.y + y, line, style)
+        } else {
+            let _ = put(mut g, r.x, r.y + y, r.w, line, style)
+        }
+        y += 1
+    }
+    y
+}
+
+/// Keeps a square for the record or cover, or paints the text spectrum there.
+priv fn place_art(mut g: terminal.Grid, mut a: App, gfx: Gfx, x: u64, y: u64, side: u64) {
+    if a.cfg.art == ART_BARS {
+        paint_spectrum(mut g, a, box_at(x / gfx.cell_w, (y + gfx.cell_h) / gfx.cell_h, side / gfx.cell_w, side * 3 / 4 / gfx.cell_h))
+        return
+    }
+    a.anchors.rx = x
+    a.anchors.ry = y
+    a.anchors.side = side
+}
+
+priv fn paint_now(mut g: terminal.Grid, mut a: App, gfx: Gfx, r: Rect) {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    if r.w < 16 || r.h < 5 { return }
+    if a.zen && r.w >= 84 {
+        // Side by side: the record, then everything written about the song.
+        let side = std.num.min((r.h - 1) * ch, r.w * cw * 52 / 100)
+        let ax = r.x * cw + 3 * cw
+        place_art(mut g, mut a, gfx, ax, r.y * ch + (r.h * ch - side) / 2, side)
+        let tx = r.x + 3 + side / cw + 5
+        if r.x + r.w < tx + 14 { return }
+        let tw = r.x + r.w - tx - 3
+        let top = r.y + std.num.max(r.h / 6, 1)
+        let used = paint_meta(mut g, mut a, box_at(tx, top, tw, 4), false)
+        let from = top + used + 2
+        if r.y + r.h > from + 2 { paint_words(mut g, a, box_at(tx, from, tw, r.y + r.h - from - 1), false) }
+        return
+    }
+    let inner = box_at(r.x + 2, r.y, r.w - 4, r.h)
+    let meta: u64 = if a.big_text { 4 } else { 3 }
+    let lines: u64 = if r.h >= 23 { 3 } else if r.h >= 18 { 2 } else { 0 }
+    let taken = meta + lines + (if lines > 0 { 2 } else { 1 })
+    let art_rows = if r.h > taken { r.h - taken } else { 0 }
+    let side = std.num.min(art_rows * ch, inner.w * cw)
+    let text_top = if side >= 90 {
+        let spare = r.h * ch - side - (taken - 1) * ch
+        let ax = r.x * cw + (r.w * cw - side) / 2
+        let ay = r.y * ch + ch / 4 + std.num.min(spare / 2, ch)
+        place_art(mut g, mut a, gfx, ax, ay, side)
+        (ay + side + ch / 2) / ch
+    } else {
+        r.y + std.num.max(r.h / 3, 1)
+    }
+    let end = r.y + r.h - 1
+    if text_top >= end { return }
+    let used = paint_meta(mut g, mut a, box_at(inner.x, text_top, inner.w, end - text_top), true)
+    let from = text_top + used + 1
+    if from < end {
+        if a.player.has_current {
+            paint_words(mut g, a, box_at(inner.x, from, inner.w, std.num.min(end - from, 5)), true)
+        } else {
+            put_center(mut g, inner.x, inner.w, from, "pick a song and press enter", plain(t.dim, t))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the list
+
+priv fn settle_cursor(mut c: Cursor, count: u64, page: u64) {
+    c.page = std.num.max(page, 1)
+    if c.at < c.top { c.top = c.at }
+    if c.at >= c.top + c.page { c.top = c.at + 1 - c.page }
+    let most = if count > c.page { count - c.page } else { 0 }
+    c.top = std.num.min(c.top, most)
+}
+
+priv fn heading_of(a: App) -> str {
+    if a.view == V_LIBRARY {
+        if a.open_group.len() > 0 { a.open_group.clone() } else { "Library" }
+    } else if a.view == V_LISTS {
+        if a.open_list.len() > 0 { a.open_list.clone() } else { "Playlists" }
+    } else if a.view == V_YOUTUBE {
+        "YouTube"
+    } else {
+        "Up next"
+    }
+}
+
+priv fn summary_of(a: App) -> str {
+    if a.view == V_QUEUE {
+        let total = 0u64
+        for row in a.player.queue {
+            if a.lib.index_of(row.path) is .Some(i) { total += a.lib.tracks[i].secs }
+        }
+        let n = a.player.queue.len()
+        if n == 0 { return "nothing queued" }
+        return if total < 60 { count_of(n, "song") } else { "${count_of(n, "song")} · ${span(total)}" }
+    }
+    if a.view == V_YOUTUBE {
+        if a.searching != 0 { return "searching…" }
+        return if a.hits.len() > 0 { count_of(a.hits.len(), "result") } else { "download or stream" }
+    }
+    if a.view == V_LISTS {
+        return if a.open_list.len() > 0 { count_of(a.rows.len(), "song") } else { count_of(a.rows.len(), "playlist") }
+    }
+    if a.group == G_ARTISTS && a.open_group.len() == 0 { return count_of(a.rows.len(), "artist") }
+    if a.group == G_ALBUMS && a.open_group.len() == 0 { return count_of(a.rows.len(), "album") }
+    count_of(a.rows.len(), "song")
+}
+
+priv fn empty_words(a: App) -> (str, str) {
+    if a.filter.len() > 0 { return ("Nothing matches", "esc clears the filter") }
+    if a.view == V_QUEUE { return ("Your queue is empty", "2 your library · y get music from YouTube") }
+    if a.view == V_LIBRARY { return ("No music here yet", "y downloads some · u looks again") }
+    if a.view == V_LISTS { return ("No playlists yet", "S saves the queue as one") }
+    if a.searching != 0 { return ("Searching…", a.searched.clone()) }
+    ("Get music from YouTube", "press y, then paste a link or type a song name")
+}
+
+/// One song, group, playlist or search result, with its cover.
+priv fn paint_cozy_row(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, y: u64, i: u64, slot: u64, current: bool) needs { std.sys.Fs } {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    let size = ch * 2 - 8
+    let px = (r.x + 2) * cw
+    let py = y * ch + 4
+    let want = row_want(a, i)
+    let seed = a.rows[i].main.len() + a.rows[i].kind.to_u64()
+    a.anchors.still.push(thumb_put(mut a, mut gfx, want, seed, (slot + 1).to_u32(), size, px, py))
+    let tx = r.x + 2 + (size + cw - 1) / cw + 1
+    let right = a.rows[i].right.clone()
+    let tail = std.num.max(width(right), 5) + 3
+    if r.x + r.w < tx + tail + 6 { return }
+    let room = r.x + r.w - tx - tail
+    let title = a.rows[i].main.clone()
+    let kind = a.rows[i].kind
+    let under: str = if kind == ROW_GROUP || kind == ROW_LIST {
+        a.rows[i].right.clone()
+    } else if a.rows[i].extra.len() > 0 && a.rows[i].extra != title {
+        "${a.rows[i].sub} · ${a.rows[i].extra}"
+    } else {
+        a.rows[i].sub.clone()
+    }
+    let _ = put(mut g, tx, y, room, title, if current { heavy(t.accent, t) } else { heavy(t.text, t) })
+    let _ = put(mut g, tx, y + 1, room, under, plain(t.dim, t))
+    if kind != ROW_GROUP && kind != ROW_LIST {
+        put_right(mut g, tx + room, r.x + r.w - 3, y, right, plain(t.soft, t))
+    } else {
+        put_right(mut g, tx + room, r.x + r.w - 3, y, "›", plain(t.dim, t))
+    }
+    if current {
+        // Dim the cover and let three bars dance on it.
+        a.anchors.still.push(pill_put(mut gfx, "shade", 1, px, py, size, size, size * 16 / 100, 0x000000, 185, Z_SHADE))
+        a.anchors.eq_h = size * 6 / 10
+        a.anchors.eq_x = px + size / 2 - 9
+        a.anchors.eq_y = py + size / 2 - a.anchors.eq_h / 2
+    }
+}
+
+priv fn paint_compact_row(mut g: terminal.Grid, mut a: App, r: Rect, y: u64, i: u64, current: bool) {
+    let t = a.theme
+    let right = a.rows[i].right.clone()
+    let tail = std.num.max(width(right), 5) + 3
+    if r.w < 16 + tail { return }
+    let x = r.x + 7
+    let room = r.w - 7 - tail
+    if current {
+        put_right(mut g, r.x + 1, r.x + 5, y, "♪", heavy(t.accent, t))
+    } else {
+        put_right(mut g, r.x + 1, r.x + 5, y, "${i + 1}", plain(t.dim, t))
+    }
+    let title = a.rows[i].main.clone()
+    let sub = a.rows[i].sub.clone()
+    let style = if current { heavy(t.accent, t) } else { plain(t.text, t) }
+    if room >= 40 {
+        let first = room * 58 / 100
+        let _ = put(mut g, x, y, first - 2, title, style)
+        let _ = put(mut g, x + first, y, room - first - 1, sub, plain(t.soft, t))
+    } else {
+        let _ = put(mut g, x, y, room, title, style)
+    }
+    put_right(mut g, x + room, r.x + r.w - 3, y, right, plain(t.dim, t))
+}
+
+priv fn paint_chips(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, y: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    let names = ["Songs", "Artists", "Albums", "Recent"]
+    let x = r.x + 2
+    for i in 0..4u64 {
+        let w = names[i].len() + 4
+        if x + w >= r.x + r.w { break }
+        let on = i == a.group
+        a.anchors.still.push(pill_put(
+            mut gfx, "chip", (i + 1).to_u32(), x * gfx.cell_w, y * gfx.cell_h - 2, w * gfx.cell_w, gfx.cell_h + 4, (gfx.cell_h + 4) / 2,
+            if on { t.accent } else { veil(t, 5, 36).0 }, if on { 255 } else { veil(t, 5, 36).1 }, Z_SOFT,
+        ))
+        let _ = put(mut g, x + 2, y, w - 2, names[i], if on { strong(on_accent(t), t.accent) } else { plain(t.soft, t) })
+        a.hot.push(Hot { r: box_at(x, y, w, 1), kind: HOT_GROUP, n: i })
+        x += w + 1
+    }
+}
+
+priv fn paint_field(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, y: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    if r.w < 16 { return }
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    let on = a.typing == TYPE_SEARCH
+    let w = r.w - 4
+    a.anchors.still.push(pill_put(mut gfx, "field", 1, (r.x + 2) * cw, y * ch - 4, w * cw, ch + 8, (ch + 8) / 2, veil(t, 0, 0).0, if on { veil(t, 11, 60).1 } else { veil(t, 5, 36).1 }, Z_SOFT))
+    a.anchors.still.push(icon_put(mut gfx, ICON_SEARCH, ch, if on { t.accent } else { t.soft }, 255, (r.x + 3) * cw, y * ch))
+    a.hot.push(Hot { r: box_at(r.x + 2, y, w, 1), kind: HOT_SEARCH })
+    let x = r.x + 6
+    let room = w - 6
+    if a.input.len() == 0 {
+        let hint = if on { "▏paste a YouTube link, or type a song" } else { "y  search or paste a link" }
+        let _ = put(mut g, x, y, room, hint, plain(t.dim, t))
+    } else {
+        let text: str = if width(a.input) + 1 > room { ui.tokens.fit(a.input, room - 1, .Left) } else { a.input.clone() }
+        let _ = put(mut g, x, y, room, "${text}${if on { "▏" } else { "" }}", plain(t.text, t))
+    }
+}
+
+priv fn paint_fetching(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, y: u64, lines: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    let n = a.downloads.len()
+    let i = n
+    let line = 0u64
+    while i > 0 && line < lines {
+        i -= 1
+        let done = a.downloads[i].done
+        let failed = a.downloads[i].error.len() > 0
+        let of = a.downloads[i].of
+        let count = if of > 1 { "${a.downloads[i].item}/${of} " } else { "" }
+        let label = "${count}${a.downloads[i].title}"
+        let mark = if !done { "↓" } else if failed { "✗" } else { "✓" }
+        let color = if !done { t.accent } else if failed { t.bad } else { t.good }
+        let row = y + line
+        let _ = put(mut g, r.x + 2, row, 1, mark, heavy(color, t))
+        let left = r.w * 55 / 100
+        let _ = put(mut g, r.x + 4, row, if left > 6 { left - 6 } else { 1 }, label, plain(t.text, t))
+        let x = r.x + left
+        let room = if r.x + r.w > x + 3 { r.x + r.w - x - 3 } else { 0 }
+        if done {
+            let saved = a.downloads[i].saved
+            let note: str = if failed { a.downloads[i].error.clone() } else if saved == 0 { "already in your library" } else { "saved ${count_of(saved, "song")}" }
+            let _ = put(mut g, x, row, room, note, plain(if failed { t.bad } else { t.dim }, t))
+        } else if room > 10 {
+            let bar = (room - 6) * cw
+            let filled = bar * std.num.min(a.downloads[i].percent, 100) / 100
+            a.anchors.still.push(pill_put(mut gfx, "dl.track", (line + 1).to_u32(), x * cw, row * ch + ch / 2 - 2, bar, 5, 2, veil(t, 14, 55).0, veil(t, 14, 55).1, Z_SOFT))
+            if filled >= 5 {
+                a.anchors.still.push(pill_put(mut gfx, "dl.fill", (line + 1).to_u32(), x * cw, row * ch + ch / 2 - 2, filled, 5, 2, t.accent, 255, Z_SOFT + 1))
+            }
+            put_right(mut g, x + room - 5, x + room, row, "${a.downloads[i].percent}%", plain(t.soft, t))
+        }
+        line += 1
+    }
+}
+
+priv fn hints_of(a: App) -> str {
+    if a.typing == TYPE_FILTER { return "enter keep · esc clear" }
+    if a.typing == TYPE_SEARCH { return "enter go · esc leave" }
+    if a.view == V_QUEUE { return "enter play · d remove · J K move · S save · z full screen · ? keys" }
+    if a.view == V_LIBRARY { return "enter play · a queue · A playlist · [ ] group · / filter · ? keys" }
+    if a.view == V_LISTS { return "enter open · a queue all · d delete · ? keys" }
+    "y search · enter download · a stream · d stop · ? keys"
+}
+
+/// As many whole hints as fit in `room`, ending with the way to the rest.
+priv fn fitting_hints(all: str, room: u64) -> str {
+    if width(all) <= room { return all.clone() }
+    let parts = all.split(" · ")
+    let last: str = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { "" }
+    let out = ""
+    for i in 0..parts.len() {
+        if i + 1 == parts.len() { break }
+        if width(out) + width(parts[i]) + width(last) + 6 > room { break }
+        out.push(parts[i])
+        out.push(" · ")
+    }
+    out.push(last)
+    out
+}
+
+priv fn paint_list_panel(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect) needs { std.sys.Fs } {
+    let t = a.theme
+    if r.w < 20 || r.h < 6 { return }
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    let roomy = r.h >= 16
+    let top = r.y + 1
+    let y = top
+    let heading = heading_of(a)
+    let note = if a.note.len() > 0 { a.note.clone() } else { "" }
+    if roomy && a.big_text {
+        let fitted = fit(heading, (r.w - 4) / 2 * 2 / 3)
+        a.big.push(Big { x: r.x + 2, y, w: width(fitted) * 2, text: fitted, color: t.text })
+        y += 2
+    } else {
+        let _ = put(mut g, r.x + 2, y, r.w / 2, heading, heavy(t.text, t))
+        y += 1
+    }
+    // Beside the heading: the filter if there is one, else what the list holds.
+    let beside = if roomy && a.big_text { top + 1 } else { top }
+    if a.filter.len() > 0 || a.typing == TYPE_FILTER {
+        let cursor = if a.typing == TYPE_FILTER { "▏" } else { "" }
+        put_right(mut g, r.x + r.w / 2, r.x + r.w - 3, beside, "/${a.filter}${cursor}  ${a.rows.len()}", heavy(t.accent, t))
+    } else if note.len() > 0 {
+        put_right(mut g, r.x + r.w / 3, r.x + r.w - 3, beside, note, heavy(t.accent2, t))
+    } else {
+        put_right(mut g, r.x + r.w / 2, r.x + r.w - 3, beside, summary_of(a), plain(t.dim, t))
+    }
+    if roomy || r.h >= 11 { y += 1 }
+    if a.view == V_LIBRARY {
+        paint_chips(mut g, mut a, mut gfx, r, y)
+        y += 2
+    } else if a.view == V_YOUTUBE {
+        paint_field(mut g, mut a, mut gfx, r, y)
+        y += 2
+    }
+
+    let foot = r.y + r.h - 2
+    let fetching: u64 = if a.view == V_YOUTUBE && a.downloads.len() > 0 { std.num.min(a.downloads.len(), 3) } else { 0 }
+    // A line of air between the last row and the hints.
+    let under: u64 = if roomy { fetching + 1 } else { fetching }
+    let end = if foot > under { foot - under } else { foot }
+    if fetching > 0 { paint_fetching(mut g, mut a, mut gfx, r, foot - fetching, fetching) }
+    if roomy { put_center(mut g, r.x + 1, r.w - 2, foot, fitting_hints(hints_of(a), r.w - 4), plain(mix(t.dim, t.bg, 1, 4), t)) }
+
+    if end <= y { return }
+    let each: u64 = if a.cfg.compact || end - y < 4 { 1 } else { 2 }
+    let page = (end - y) / each
+    let count = a.rows.len()
+    let c = a.cursors[a.view]
+    settle_cursor(mut c, count, page)
+    a.cursors[a.view] = c
+    if count == 0 {
+        let say = empty_words(a)
+        let middle = y + (if end - y > 4 { (end - y) / 2 - 1 } else { 0 })
+        put_center(mut g, r.x + 2, r.w - 4, middle, say.0, heavy(t.soft, t))
+        if middle + 2 < end { put_center(mut g, r.x + 2, r.w - 4, middle + 2, say.1, plain(t.dim, t)) }
+        return
+    }
+    let playing = a.player.current_path()
+    for slot in 0..page {
+        let i = c.top + slot
+        if i >= count { break }
+        let row = y + slot * each
+        if i == c.at && !a.picking {
+            let w = (r.w - 2) * cw
+            let h = each * ch
+            let version = "${w}x${h}.${look(t)}"
+            if !gfx.has("cursor", version) { let _ = gfx.upload("cursor", version, highlight_picture(w, h, t)) }
+            a.anchors.still.push(whole(gfx.id("cursor"), 1, w, h, (r.x + 1) * cw, row * ch, Z_SOFT))
+        }
+        let current = a.rows[i].kind == ROW_SONG && playing.len() > 0 && a.rows[i].path == playing && (a.view != V_QUEUE || a.rows[i].n == a.player.index)
+        if each == 2 {
+            paint_cozy_row(mut g, mut a, mut gfx, r, row, i, slot, current)
+        } else {
+            paint_compact_row(mut g, mut a, r, row, i, current)
+        }
+        a.hot.push(Hot { r: box_at(r.x + 1, row, r.w - 2, each), kind: HOT_ROW, n: i })
+    }
+    // Where this window sits in the whole list.
+    if count > page && page > 0 {
+        let tall = page * each * ch
+        let size = std.num.max(tall * page / count, 18)
+        let at = if tall > size { c.top * (tall - size) / std.num.max(count - page, 1) } else { 0 }
+        a.anchors.still.push(pill_put(mut gfx, "scroll", 1, (r.x + r.w) * cw - 7, y * ch + at, 4, size, 2, veil(t, 22, 80).0, veil(t, 22, 80).1, Z_SOFT))
+    }
+}
+
+// ---------------------------------------------------------------- player bar
+
+/// Records a clickable square given in pixels.
+priv fn hot_pixels(mut a: App, gfx: Gfx, x: u64, y: u64, size: u64, kind: u8) {
+    let col = x / gfx.cell_w
+    let row = y / gfx.cell_h
+    let right = (x + size + gfx.cell_w - 1) / gfx.cell_w
+    let bottom = (y + size + gfx.cell_h - 1) / gfx.cell_h
+    a.hot.push(Hot { r: box_at(col, row, right - col, bottom - row), kind })
+}
+
+/// Shuffle, previous, play, next and repeat, centred on pixel (`mid`, `line`).
+priv fn paint_transport(mut a: App, mut gfx: Gfx, mid: u64, line: u64, big: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    let small = gfx.cell_h
+    let gap = gfx.cell_w * 2 + 4
+    let total = small * 4 + big + gap * 4
+    if mid < total / 2 || line < big / 2 { return }
+    let x = mid - total / 2
+    let off = t.dim
+    let y = line - small / 2
+    a.anchors.still.push(icon_put(mut gfx, ICON_SHUFFLE, small, if a.player.shuffled { t.accent } else { off }, 255, x, y))
+    hot_pixels(mut a, gfx, x, y, small, HOT_SHUFFLE)
+    x += small + gap
+    a.anchors.still.push(icon_put(mut gfx, ICON_PREV, small, t.text, 255, x, y))
+    hot_pixels(mut a, gfx, x, y, small, HOT_PREV)
+    x += small + gap
+    let playing = a.playing()
+    let version = "${big}.${look(t)}"
+    let slot = if playing { "play.on" } else { "play.off" }
+    if !gfx.has(slot, version) { let _ = gfx.upload(slot, version, play_picture(big, t, playing)) }
+    a.anchors.still.push(whole(gfx.id(slot), 1, big, big, x, line - big / 2, Z_CONTROL))
+    hot_pixels(mut a, gfx, x, line - big / 2, big, HOT_PLAY)
+    x += big + gap
+    a.anchors.still.push(icon_put(mut gfx, ICON_NEXT, small, t.text, 255, x, y))
+    hot_pixels(mut a, gfx, x, y, small, HOT_NEXT)
+    x += small + gap
+    let again = if a.player.loop_one { ICON_REPEAT_ONE } else { ICON_REPEAT }
+    a.anchors.still.push(icon_put(mut gfx, again, small, if a.player.loop_all || a.player.loop_one { t.accent } else { off }, 255, x, y))
+    hot_pixels(mut a, gfx, x, y, small, HOT_REPEAT)
+}
+
+/// The waveform with the time at each end.
+priv fn paint_seek(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, x: u64, w: u64, y: u64, h: u64, text_row: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    if w < 16 { return }
+    let elapsed: str = if a.player.has_current { clock(secs_of(a.at)) } else { "0:00" }
+    let total: str = if a.player.has_current { clock(secs_of(a.player.duration + 0.5)) } else { "0:00" }
+    put_right(mut g, x + 1, x + 7, text_row, elapsed, heavy(t.soft, t))
+    let _ = put(mut g, x + w - 7, text_row, 6, total, plain(t.dim, t))
+    let px = (x + 9) * cw
+    let pw = (w - 18) * cw
+    let version = "${pw}x${h}.${a.sound.key}.${a.sound.peaks.len()}.${look(t)}"
+    if !gfx.has("wave.dim", version) {
+        let _ = gfx.upload("wave.dim", version, wave_picture(pw, h, a.sound.peaks, t, false))
+        let _ = gfx.upload("wave.lit", version, wave_picture(pw, h, a.sound.peaks, t, true))
+    }
+    a.anchors.still.push(whole(gfx.id("wave.dim"), 1, pw, h, px, y, Z_WAVE))
+    a.anchors.wave_x = px
+    a.anchors.wave_y = y
+    a.anchors.wave_w = pw
+    a.anchors.wave_h = h
+    a.hot.push(Hot { r: box_at(x + 9, y / ch, w - 18, std.num.max((h + ch - 1) / ch, 1)), kind: HOT_SEEK })
+}
+
+priv fn paint_volume(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, end: u64, row: u64) needs { std.sys.Fs } {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    if end < 24 { return }
+    let text: str = if a.player.mute { "muted" } else { "${a.player.volume}%" }
+    put_right(mut g, end - 6, end, row, text, plain(t.soft, t))
+    let x = end - 17
+    let py = row * ch + ch / 2 - 2
+    let long = cw * 10
+    a.anchors.still.push(icon_put(mut gfx, if a.player.mute { ICON_MUTED } else { ICON_SPEAKER }, ch, t.soft, 255, (x - 3) * cw, row * ch))
+    a.anchors.still.push(pill_put(mut gfx, "vol.track", 1, x * cw, py, long, 5, 2, veil(t, 14, 55).0, veil(t, 14, 55).1, Z_SOFT))
+    let filled = long * std.num.min(a.player.volume, 100) / 100
+    if filled >= 5 && !a.player.mute {
+        a.anchors.still.push(pill_put(mut gfx, "vol.fill", 1, x * cw, py, filled, 5, 2, t.accent, 255, Z_SOFT + 1))
+    }
+    let knob = ch * 6 / 10
+    let version = "${knob}.${t.text}"
+    if !gfx.has("knob", version) { let _ = gfx.upload("knob", version, knob_picture(knob, t.text)) }
+    let kx = x * cw + (if filled > knob / 2 { filled - knob / 2 } else { 0 })
+    a.anchors.still.push(whole(gfx.id("knob"), 1, knob, knob, kx, py + 2 - knob / 2, Z_CONTROL))
+    a.hot.push(Hot { r: box_at(x, row, 10, 1), kind: HOT_VOLUME })
+}
+
+/// Left of the buttons: what comes next, or what is playing when nothing else shows it.
+priv fn paint_aside(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, x: u64, row: u64, room: u64, has_deck: bool, tall: bool) needs { std.sys.Fs } {
+    let t = a.theme
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    if room < 14 || !a.player.has_current { return }
+    let shown = a.player.index
+    let label = ""
+    if has_deck {
+        let next = a.player.index + 1
+        if next < a.player.queue.len() {
+            shown = next
+            label = "up next"
+        } else {
+            let _ = put(mut g, x, row, room, "end of the queue", plain(t.dim, t))
+            return
+        }
+    }
+    if shown >= a.player.queue.len() { return }
+    let path = a.player.queue[shown].path.clone()
+    let found = a.describe(path, a.player.queue[shown].title)
+    // A short bar has room for the name only.
+    if !tall {
+        let _ = put(mut g, x, row, room, found.0, heavy(t.text, t))
+        return
+    }
+    let size = ch * 2 - 6
+    let want = song_want(a, path)
+    a.anchors.still.push(thumb_put(mut a, mut gfx, want, found.0.len(), 60, size, x * cw, row * ch + 3))
+    let tx = x + (size + cw - 1) / cw + 1
+    if tx + 8 > x + room { return }
+    let left = x + room - tx
+    if label.len() > 0 {
+        let _ = put(mut g, tx, row, left, label, plain(t.dim, t))
+        let _ = put(mut g, tx, row + 1, left, found.0, plain(t.text, t))
+    } else {
+        let _ = put(mut g, tx, row, left, found.0, heavy(t.text, t))
+        let _ = put(mut g, tx, row + 1, left, found.1, plain(t.dim, t))
+    }
+}
+
+priv fn paint_player_bar(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect, has_deck: bool) needs { std.sys.Fs } {
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    if r.w < 30 || r.h < 3 { return }
+    a.anchors.still.push(card_put(mut gfx, "bar", r, a.theme))
+    let mid = r.x * cw + r.w * cw / 2
+    if r.h >= 6 {
+        let line = (r.y + 2) * ch - 2
+        let big = ch * 2 - 4
+        paint_transport(mut a, mut gfx, mid, line, big)
+        let row = r.y + 1
+        paint_aside(mut g, mut a, mut gfx, r.x + 2, row, if r.w / 2 > 22 { r.w / 2 - 20 } else { 0 }, has_deck, true)
+        if r.w >= 76 { paint_volume(mut g, mut a, mut gfx, r.x + r.w - 2, row) }
+        let y = (r.y + 3) * ch + 4
+        let h = (r.h - 3) * ch - 12
+        paint_seek(mut g, mut a, mut gfx, r.x, r.w, y, h, (y + h / 2) / ch)
+    } else {
+        let line = r.y * ch + ch + 1
+        paint_transport(mut a, mut gfx, mid, line, ch + 4)
+        let row = r.y + 1
+        paint_aside(mut g, mut a, mut gfx, r.x + 2, row, if r.w / 2 > 18 { r.w / 2 - 16 } else { 0 }, has_deck, false)
+        if r.w >= 76 { paint_volume(mut g, mut a, mut gfx, r.x + r.w - 2, row) }
+        let y = (r.y + 2) * ch + 2
+        paint_seek(mut g, mut a, mut gfx, r.x, r.w, y, ch - 4, r.y + 2)
+    }
+}
+
+/// A pocket player for very small windows.
+priv fn paint_small(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, r: Rect) needs { std.sys.Fs } {
+    let cw = gfx.cell_w
+    let ch = gfx.cell_h
+    if r.w < 12 || r.h < 3 { return }
+    let text = a.now_text()
+    let t = a.theme
+    let block: u64 = 6
+    let art_rows = if r.h > block + 4 { std.num.min(r.h - block - 1, 14) } else { 0 }
+    let side = std.num.min(art_rows * ch, (r.w - 2) * cw)
+    let used: u64 = if side >= 80 { (side + ch - 1) / ch + 1 } else { 0 }
+    let top = if r.h > used + block { (r.h - used - block) / 2 } else { 0 }
+    if side >= 80 { place_art(mut g, mut a, gfx, (r.w * cw - side) / 2, top * ch, side) }
+    let y = top + used
+    let inner = r.w - 2
+    put_center(mut g, 1, inner, y, text.0, heavy(t.text, t))
+    if y + 1 < r.h { put_center(mut g, 1, inner, y + 1, text.1, plain(t.accent2, t)) }
+    if y + 3 < r.h { paint_transport(mut a, mut gfx, r.w * cw / 2, (y + 3) * ch + ch / 2, ch * 2 - 6) }
+    if y + 5 < r.h && r.w >= 36 { paint_seek(mut g, mut a, mut gfx, 0, r.w, (y + 5) * ch, ch, y + 5) }
+}
+
+// ---------------------------------------------------------------- the whole screen
+
+/// Paints one frame's words and lays out its still pictures.
+pub fn paint_pictures(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, cols: u64, rows: u64) needs { std.sys.Fs } {
+    a.hot.clear()
+    a.big.clear()
+    a.thumb_want.clear()
+    a.anchors = Anchors {}
+    a.refresh()
+    let t = a.theme
+    t.flat = true
+    a.theme = t
+    fill(mut g, box_at(0, 0, cols, rows), t.bg)
+    a.anchors.still.push(back_put(a, mut gfx, cols, rows))
+    let p = panels(cols, rows, a.zen)
+    if p.mini {
+        paint_small(mut g, mut a, mut gfx, p.deck)
+    } else {
+        top_bar(mut g, mut a, mut gfx, p.head, cols)
+        if p.deck.w > 0 {
+            a.anchors.still.push(card_put(mut gfx, "deck", p.deck, t))
+            paint_now(mut g, mut a, gfx, p.deck)
+        }
+        if p.list.w > 0 {
+            a.anchors.still.push(card_put(mut gfx, "list", p.list, t))
+            paint_list_panel(mut g, mut a, mut gfx, p.list)
+        }
+        paint_player_bar(mut g, mut a, mut gfx, p.bar, p.deck.w > 0)
+    }
+
+    let popup = box_at(0, 0, 0, 0)
+    if a.help || a.ask.kind != ASK_NONE || a.picking || a.typing == TYPE_NAME || a.themes_open {
+        // Nothing underneath can be clicked.
+        a.hot.clear()
+        popup = paint_popups(mut g, mut a, cols, rows)
+    }
+    if popup.w > 0 {
+        let w = popup.w * gfx.cell_w
+        let pad = gfx.cell_h / 2
+        let y = if popup.y * gfx.cell_h > pad { popup.y * gfx.cell_h - pad } else { 0 }
+        let h = popup.h * gfx.cell_h + pad * 2
+        let version = "${w}x${h}.${look(t)}"
+        if !gfx.has("popup", version) { let _ = gfx.upload("popup", version, popup_picture(w, h, t)) }
+        // Dim everything else: one dark pixel stretched over the window.
+        if !gfx.has("dim", "1") {
+            let one = canvas(1, 1)
+            one.over(0, 0x000000, 120)
+            let _ = gfx.upload("dim", "1", one)
+        }
+        a.anchors.still.push(Put { image: gfx.id("dim"), pid: 1, sx: 0, sy: 0, sw: 1, sh: 1, x: 0, y: 0, z: Z_POP - 1, cols, rows })
+        a.anchors.still.push(whole(gfx.id("popup"), 1, w, h, popup.x * gfx.cell_w, y, Z_POP))
+        // Large text would poke through: drop any the pop-up touches.
+        let keep: Vec<Big> = []
+        for b in a.big {
+            if b.x + b.w <= popup.x || b.x >= popup.x + popup.w || b.y + 2 <= popup.y || b.y >= popup.y + popup.h {
+                keep.push(Big { x: b.x, y: b.y, w: b.w, text: b.text.clone(), color: b.color })
+            }
+        }
+        a.big = keep
+    }
+    t.flat = false
+    a.theme = t
+}
+
+/// The still pictures plus everything that moves, as it is this moment.
+pub fn scene_now(mut a: App, mut gfx: Gfx) -> Vec<Put> needs { std.sys.Fs } {
+    let out: Vec<Put> = []
+    for p in a.anchors.still { out.push(p) }
+    let t = a.theme
+    let side = a.anchors.side
+    let rx = a.anchors.rx
+    let ry = a.anchors.ry
+    if side > 0 && a.cfg.art == ART_COVER && a.cover.ready() {
+        let version = "${side}.${a.now_key}.${t.accent}"
+        if !gfx.has("cover", version) { let _ = gfx.upload("cover", version, cover_picture(side, a.cover.full, FULL, t.accent)) }
+        out.push(whole(gfx.id("cover"), 1, side, side, rx, ry, Z_DISC))
+    } else if side > 0 {
+        let g = geometry(side)
+        let version = "${side}.${look(t)}"
+        if !gfx.has("disc", version) { let _ = gfx.upload("disc", version, disc_picture(g, t)) }
+        out.push(whole(gfx.id("disc"), 1, side, side, rx, ry, Z_DISC))
+
+        let ready = a.cover.ready()
+        let printed = "${version}.${a.now_key}.${ready}"
+        if !gfx.has("label", printed) {
+            let _ = gfx.upload("label", printed, label_picture(g, t, a.cover.full, if ready { FULL } else { 0 }))
+        }
+        let atlas = label_layout(g)
+        let turn = (a.spin / 6.283185307179586 * TURNS.to_f64()).to_u64() % TURNS
+        let corner = side / 2 - atlas.cell / 2
+        out.push(Put {
+            image: gfx.id("label"), pid: 1, sx: (turn % atlas.cols) * atlas.cell, sy: (turn / atlas.cols) * atlas.cell,
+            sw: atlas.cell, sh: atlas.cell, x: rx + corner, y: ry + corner, z: Z_LABEL,
+        })
+
+        // The ring is redrawn only when a bar has moved a step.
+        let half = ring_bars(g)
+        let levels: Vec<u64> = Vec.with_capacity(half)
+        let heights = version.clone()
+        for k in 0..half {
+            // Low notes at the bottom; both sides read the same bands.
+            let at = k * (BANDS - 1) * 100 / std.num.max(half - 1, 1)
+            let i = at / 100
+            let f = (at % 100).to_f64() / 100.0
+            let v = a.bars[i] * (1.0 - f) + a.bars[std.num.min(i + 1, BANDS - 1)] * f
+            let level = std.num.min((v * (LEVELS - 1).to_f64() + 0.5).to_u64(), LEVELS - 1)
+            levels.push(level)
+            heights.push(".${level}")
+        }
+        if !gfx.has("ring", heights) {
+            if gfx.ring.w != side {
+                gfx.ring = canvas(side, side)
+                gfx.ring_dirty.clear()
+            }
+            draw_ring(mut gfx.ring, mut gfx.ring_dirty, g, t, levels)
+            gfx.upload_ring(heights)
+        }
+        out.push(whole(gfx.id("ring"), 1, side, side, rx, ry, Z_RING))
+
+        // The arm moves slowly: a new picture only when it has moved a visible step.
+        let progress = (progress_of(a) * 150.0).to_u64()
+        let lift = (a.arm * 20.0).to_u64()
+        let held = "${version}.${progress}.${lift}"
+        if !gfx.has("arm", held) {
+            let made = arm_picture(g, t, progress.to_f64() / 150.0, lift.to_f64() / 20.0)
+            gfx.arm_w = made.0.w
+            gfx.arm_h = made.0.h
+            gfx.arm_x = made.1
+            gfx.arm_y = made.2
+            let _ = gfx.upload("arm", held, made.0)
+        }
+        out.push(whole(gfx.id("arm"), 1, gfx.arm_w, gfx.arm_h, rx + gfx.arm_x, ry + gfx.arm_y, Z_ARM))
+    }
+    // The part of the waveform already heard.
+    if a.anchors.wave_w > 0 && a.player.has_current {
+        let heard = secs_of(progress_of(a) * a.anchors.wave_w.to_f64())
+        out.push(Put {
+            image: gfx.id("wave.lit"), pid: 1, sx: 0, sy: 0, sw: std.num.min(heard, a.anchors.wave_w), sh: a.anchors.wave_h,
+            x: a.anchors.wave_x, y: a.anchors.wave_y, z: Z_LIT,
+        })
+    }
+    // Three bars over the cover of the song playing.
+    let tall = a.anchors.eq_h
+    if tall > 4 {
+        let version = "${tall}.${t.accent}"
+        if !gfx.has("eq", version) { let _ = gfx.upload("eq", version, bar_picture(4, tall, t.accent, 255)) }
+        let picks = [3u64, 12, 24]
+        for i in 0..3u64 {
+            let resting = if i == 0 { 0.3 } else if i == 1 { 0.6 } else { 0.4 }
+            let v = if a.playing() && a.sound.samples > 0 { std.f64.sqrt(a.bars[picks[i]]) } else { resting }
+            let h = std.num.clamp(secs_of(v * tall.to_f64()), 4, tall)
+            out.push(Put {
+                image: gfx.id("eq"), pid: (i + 1).to_u32(), sx: 0, sy: tall - h, sw: 4, sh: h,
+                x: a.anchors.eq_x + i * 7, y: a.anchors.eq_y + tall - h, z: Z_EQ,
+            })
+        }
+    }
+    out
+}

@@ -1,0 +1,202 @@
+/// Everything that happens without a key: the player's reports, finished jobs and motion.
+namespace wax
+
+/// Starts loading the cover, sound and lyrics when the song changes.
+priv fn App.follow(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let path = a.player.current_path()
+    let key = if path.len() > 0 { hash_name(path) } else { "" }
+    if key == a.now_key { return false }
+    a.now_key = key.clone()
+    a.at = a.player.pos
+    a.cover = Cover {}
+    a.sound = Sound {}
+    a.words = Lyrics {}
+    a.art_job = 0
+    a.pcm_job = 0
+    a.lyric_job = 0
+    a.retheme()
+    if key.len() == 0 { return true }
+    let url = if a.lib.index_of(path) is .Some(i) { a.lib.tracks[i].url.clone() } else { "" }
+    let ready = load_cover(a.dirs, key)
+    if ready.ready() {
+        a.cover = ready
+        a.retheme()
+    } else {
+        a.art_job = make_cover(a.dirs, key, path, url, a.cfg.music)
+    }
+    if !is_url(path) { a.pcm_job = decode(a.dirs, key, path) }
+    a.words = find_lyrics(a.dirs, key, path)
+    true
+}
+
+priv fn done(log: str) -> bool needs { std.sys.Fs } { exit_of(read_or_empty(log)).is_some() }
+
+/// Turns a finished playlist download into a playlist, in the playlist's own order.
+priv fn App.make_list(mut a: App, name: str, ids: Vec<str>) needs { std.sys.Fs } {
+    let by_id: Map<str, str> = Map.new()
+    for t in a.lib.tracks {
+        let id = video_id(t.url)
+        if id.len() > 0 { by_id.insert(id, t.path.clone()) }
+    }
+    let songs: Vec<str> = []
+    for id in ids {
+        if by_id.lookup(id.clone()) is .Some(path) { songs.push(path) }
+    }
+    if songs.len() == 0 { return }
+    if save_playlist(a.cfg.playlists, a.cfg.music, name, songs) {
+        a.say("playlist ${list_name(name)}: ${count_of(songs.len(), "song")}")
+        a.reload_lists()
+    }
+}
+
+priv fn App.poll_jobs(mut a: App) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let changed = false
+    if a.art_job != 0 && done(art_log(a.dirs)) {
+        a.art_job = 0
+        a.cover = load_cover(a.dirs, a.now_key)
+        a.retheme()
+        changed = true
+    }
+    if a.pcm_job != 0 && done(pcm_log(a.dirs)) {
+        a.pcm_job = 0
+        a.sound = load_sound(a.dirs, a.now_key)
+        changed = true
+    }
+    if a.lyric_job != 0 && done(fetch_log(a.dirs)) {
+        a.lyric_job = 0
+        let path = a.player.current_path()
+        let secs = secs_of(a.player.duration + 0.5)
+        if keep_lyrics(a.dirs, a.now_key, path, secs) {
+            a.words = find_lyrics(a.dirs, a.now_key, path)
+        } else {
+            a.say("no lyrics found for this one")
+        }
+        changed = true
+    }
+    if a.searching != 0 {
+        let log = read_or_empty(search_log(a.dirs))
+        if exit_of(log) is .Some(code) {
+            a.searching = 0
+            a.hits = parse_hits(log)
+            if a.hits.len() == 0 { a.say(if code == 0 { "nothing found" } else { "the search failed; is the network up?" }) }
+            a.stale = true
+            changed = true
+        }
+    }
+    if a.thumb_job != 0 && done(thumb_log(a.dirs)) {
+        a.thumb_job = 0
+        a.thumbs_rev += 1
+        changed = true
+    }
+    let arrived = false
+    for i in 0..a.downloads.len() {
+        if a.downloads[i].done && a.downloads[i].collected { continue }
+        let log = read_or_empty(a.downloads[i].log)
+        if a.downloads[i].read_log(log) { changed = true }
+        if a.downloads[i].done { arrived = true }
+    }
+    if a.probe_job != 0 && done(probe_log(a.dirs)) {
+        a.probe_job = 0
+        a.lib.collect_probe(a.dirs, true)
+        // Files that arrived while the last ones were being read.
+        a.lib.scan(a.dirs)
+        a.probe_job = a.lib.probe(a.dirs)
+        changed = true
+    }
+    if arrived {
+        a.lib.scan(a.dirs)
+        if a.probe_job == 0 { a.probe_job = a.lib.probe(a.dirs) }
+        changed = true
+    }
+    // Playlists are written once the new files' tags have been read.
+    if a.probe_job == 0 {
+        for i in 0..a.downloads.len() {
+            if !a.downloads[i].done || a.downloads[i].collected { continue }
+            a.downloads[i].collected = true
+            let _ = delete_file(with_ext(a.downloads[i].log, "job"))
+            let _ = delete_file(a.downloads[i].log)
+            let title = a.downloads[i].title.clone()
+            if a.downloads[i].list.len() > 0 {
+                let name = a.downloads[i].list.clone()
+                let ids = a.downloads[i].ids.clone()
+                a.make_list(name, ids)
+            } else if a.downloads[i].error.len() > 0 {
+                a.say("download failed: ${a.downloads[i].error}")
+            } else if a.downloads[i].saved > 0 {
+                a.say("downloaded ${fit(title, 50)}")
+            } else {
+                a.say("already in your library")
+            }
+        }
+    }
+    changed
+}
+
+/// Takes in whatever happened since the last turn of the loop.
+pub fn App.tick(mut a: App, now: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    a.now = now
+    let changed = a.player.pump()
+    if a.player.fault.len() > 0 {
+        a.say(a.player.fault)
+        a.player.fault = ""
+    }
+    if a.player.loads != a.loads_seen {
+        a.loads_seen = a.player.loads
+        if a.resume_at > 0.0 {
+            a.player.seek_to(a.resume_at)
+            a.resume_at = 0.0
+        }
+        changed = true
+    }
+    if a.follow() { changed = true }
+    if now >= a.next_poll {
+        a.next_poll = now + 200_000_000
+        if a.poll_jobs() { changed = true }
+    }
+    if a.note.len() > 0 && now >= a.note_until {
+        a.note = ""
+        changed = true
+    }
+    changed
+}
+
+priv fn toward(value: f64, target: f64, step: f64) -> f64 {
+    let s = if step > 1.0 { 1.0 } else { step }
+    value + (target - value) * s
+}
+
+/// Moves the record, the arm and the bars on by `dt` seconds. Returns whether they still move.
+pub fn App.animate(mut a: App, dt: f64) -> bool needs { std.sys.Fs } {
+    let playing = a.playing()
+    if a.player.pos != a.heard {
+        a.heard = a.player.pos
+        // Small disagreements are smoothed over; a seek jumps straight there.
+        let off = std.f64.abs(a.player.pos - a.at)
+        a.at = if off > 0.4 { a.player.pos } else { toward(a.at, a.player.pos, 0.3) }
+    }
+    if playing { a.at = a.at + dt }
+    if a.player.duration > 0.0 && a.at > a.player.duration { a.at = a.player.duration }
+
+    a.speed = toward(a.speed, if playing { 2.2 } else { 0.0 }, dt * 2.5)
+    if a.speed < 0.02 && !playing { a.speed = 0.0 }
+    a.spin = a.spin + a.speed * dt
+    if a.spin > 6.283185307179586 { a.spin = a.spin - 6.283185307179586 }
+    let rest = if playing { 1.0 } else { 0.0 }
+    a.arm = toward(a.arm, rest, dt * 3.0)
+    let arm_moving = std.f64.abs(a.arm - rest) > 0.01
+    if !arm_moving { a.arm = rest }
+
+    let heard: Vec<f64> = if playing && a.sound.samples > 0 { spectrum(a.math, window_at(a.sound, a.at), BANDS) } else { [] }
+    let ringing = false
+    for i in 0..BANDS {
+        let target = if i < heard.len() { heard[i] } else { 0.0 }
+        let now = a.bars[i]
+        // Rises at once, falls away gently.
+        let next = if target > now { toward(now, target, dt * 25.0) } else { now - dt * 1.4 }
+        a.bars[i] = if next < 0.0 { 0.0 } else { next }
+        let top = a.tops[i] - dt * 0.45
+        a.tops[i] = if a.bars[i] > top { a.bars[i] } else if top < 0.0 { 0.0 } else { top }
+        if a.tops[i] > 0.01 { ringing = true }
+    }
+    playing || a.speed > 0.0 || arm_moving || ringing
+}

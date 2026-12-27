@@ -1,0 +1,382 @@
+/// The audio engine: an `mpv` in the background that holds the queue and keeps playing after
+/// the screen is closed. It is driven over its JSON IPC socket.
+namespace wax
+
+pub struct Song {
+    path: str
+    /// What mpv calls it, used when the library does not know the file.
+    title: str = ""
+}
+
+pub struct Player {
+    /// The socket, or -1 when there is no player.
+    fd: i32 = -1
+    pending: Vec<u8> = []
+    queue: Vec<Song> = []
+    /// The queue position being played, when `has_current`.
+    index: u64 = 0
+    has_current: bool = false
+    paused: bool = false
+    idle: bool = true
+    pos: f64 = 0.0
+    duration: f64 = 0.0
+    volume: u64 = 70
+    mute: bool = false
+    loop_all: bool = false
+    loop_one: bool = false
+    shuffled: bool = false
+    /// Title and artist mpv read from a stream.
+    stream_title: str = ""
+    stream_artist: str = ""
+    /// Goes up whenever a file finishes loading.
+    loads: u64 = 0
+    queue_rev: u64 = 0
+    /// The last thing mpv refused to do, for the status line.
+    fault: str = ""
+}
+
+pub fn socket_path(d: Dirs) -> str { "${d.run}/mpv.sock" }
+
+/// JSON text for `s`, quotes included.
+pub fn quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let v = c.to_u64()
+        if v == 34 {
+            out.push("\\\"")
+        } else if v == 92 {
+            out.push("\\\\")
+        } else if v == 10 {
+            out.push("\\n")
+        } else if v == 13 {
+            out.push("\\r")
+        } else if v == 9 {
+            out.push("\\t")
+        } else if v >= 32 {
+            out.push(std.text.from_scalar(v.to_u32()))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// One IPC line from already-encoded JSON arguments.
+pub fn command_line(parts: Vec<str>) -> str {
+    "{\"command\":[${std.text.join(parts, ",")}]}\n"
+}
+
+pub fn Player.send(mut p: Player, line: str) needs { std.os.Libc } {
+    if p.fd < 0 { return }
+    let bytes: [u8] = line
+    let sent = 0u64
+    let tries = 0u64
+    // Commands are a few hundred bytes and the socket holds far more, so a full socket means
+    // the player has stopped listening: give up after a bounded number of tries.
+    while sent < bytes.len() && tries < 2_000_000 {
+        let n: i64 = try { std.os.Libc.write(p.fd, bytes[sent..bytes.len()])? } catch { std.os.Errno { .. } => -1 }
+        if n > 0 { sent += n.to_u64() } else { tries += 1 }
+    }
+}
+
+pub fn Player.command(mut p: Player, parts: Vec<str>) needs { std.os.Libc } {
+    p.send(command_line(parts))
+}
+
+pub fn Player.set(mut p: Player, name: str, json: str) needs { std.os.Libc } {
+    p.command([quoted("set_property"), quoted(name), json.clone()])
+}
+
+pub fn Player.close(mut p: Player) needs { std.os.Libc } {
+    if p.fd >= 0 {
+        let _ = try std.os.close(std.os.from_raw(p.fd))
+        p.fd = -1
+    }
+}
+
+/// Connects to a running player and asks it to report what it is doing.
+pub fn Player.connect(mut p: Player, sock: str) -> bool needs { std.sys.Unix, std.os.Libc } {
+    try {
+        let fd = std.sys.Unix.connect(sock)?
+        let _ = try std.os.set_nonblocking(fd)
+        p.fd = std.os.into_raw(move fd)
+    } catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    p.pending = []
+    let names = [
+        "pause", "playlist", "playlist-pos", "time-pos", "duration", "volume", "mute", "loop-playlist",
+        "loop-file", "idle-active", "metadata", "user-data/wax/shuffled",
+    ]
+    for i in 0..names.len() {
+        p.command([quoted("observe_property"), "${i + 1}", quoted(names[i])])
+    }
+    true
+}
+
+priv fn field_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(found) => found.clone().as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn as_flag(v: std.json.Value) -> bool { v.clone().as_bool() ?? false }
+
+/// `inf`, a count or `true` all mean looping; `false` and `no` do not.
+priv fn looping(v: std.json.Value) -> bool {
+    match v {
+        .Bool { value } => value,
+        .Str { value } => value != "no",
+        .Number { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn Player.take_queue(mut p: Player, data: std.json.Value) {
+    let queue: Vec<Song> = []
+    for i in 0..data.clone().len() {
+        if data.at_view(i) is .Some(item) {
+            let entry = item.clone()
+            queue.push(Song { path: field_str(entry, "filename"), title: field_str(entry, "title") })
+        }
+    }
+    p.queue = queue
+    p.queue_rev += 1
+}
+
+priv fn Player.take_metadata(mut p: Player, data: std.json.Value) {
+    p.stream_title = ""
+    p.stream_artist = ""
+    match data {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = lower(keys[i])
+                let text: str = values[i].clone().as_str() ?? ""
+                if key == "title" { p.stream_title = text.clone() }
+                if key == "artist" || (key == "uploader" && p.stream_artist.len() == 0) { p.stream_artist = text.clone() }
+            }
+        }
+        _ => {},
+    }
+}
+
+/// Applies one line from mpv. Returns whether anything on screen could differ.
+pub fn Player.apply(mut p: Player, line: str) -> bool {
+    let value = try { std.json.Value.parse(line)? } catch { std.json.Bad { .. } => return false }
+    let event = field_str(value, "event")
+    if event == "file-loaded" {
+        p.loads += 1
+        return true
+    }
+    if event == "end-file" {
+        if field_str(value, "reason") == "error" {
+            p.fault = "could not play that: ${field_str(value, "file_error")}"
+        }
+        return true
+    }
+    if event != "property-change" { return false }
+    let name = field_str(value, "name")
+    let data: std.json.Value = value.get("data") ?? std.json.Value.Null
+    match name {
+        "pause" => p.paused = as_flag(data),
+        "playlist" => p.take_queue(data),
+        "playlist-pos" => {
+            let at: i64 = data.as_i64() ?? -1
+            p.has_current = at >= 0
+            p.index = if at >= 0 { at.to_u64() } else { 0 }
+        }
+        // Not a reason to repaint: the clock on screen is carried forward and checked there.
+        "time-pos" => {
+            p.pos = data.as_f64() ?? 0.0
+            return false
+        }
+        "duration" => p.duration = data.as_f64() ?? 0.0,
+        "volume" => p.volume = secs_of((data.as_f64() ?? 0.0) + 0.5),
+        "mute" => p.mute = as_flag(data),
+        "loop-playlist" => p.loop_all = looping(data),
+        "loop-file" => p.loop_one = looping(data),
+        "idle-active" => p.idle = as_flag(data),
+        "metadata" => p.take_metadata(data),
+        "user-data/wax/shuffled" => p.shuffled = as_flag(data),
+        _ => return false,
+    }
+    true
+}
+
+/// Reads whatever mpv has said since the last look. Drops the connection if it has gone.
+pub fn Player.pump(mut p: Player) -> bool needs { std.os.Libc } {
+    if p.fd < 0 { return false }
+    let changed = false
+    let chunk: [u8; 16384] = [0; 16384]
+    let gone = false
+    // Bounded, so a chatty player cannot starve the screen.
+    for _round in 0..64u64 {
+        let failed: i32 = 0
+        let n: i64 = try { std.os.Libc.read(p.fd, mut chunk)? } catch { std.os.Errno { code, .. } => { failed = code; -1 } }
+        if n == 0 || (n < 0 && failed != std.os.EAGAIN && failed != std.os.EINTR) { gone = true }
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { p.pending.push(chunk[i]) }
+    }
+    let start = 0u64
+    let lines: Vec<str> = []
+    for i in 0..p.pending.len() {
+        if p.pending[i] == 10 {
+            let text: str = try { std.text.from_utf8_slice(p.pending[start..i])? } catch { std.Malformed { .. } => "" }
+            lines.push(move text)
+            start = i + 1
+        }
+    }
+    if start > 0 {
+        let rest: Vec<u8> = []
+        for i in start..p.pending.len() { rest.push(p.pending[i]) }
+        p.pending = rest
+    }
+    for line in lines {
+        if p.apply(line) { changed = true }
+    }
+    if gone {
+        p.close()
+        p.has_current = false
+        p.idle = true
+        p.queue = []
+        p.queue_rev += 1
+        changed = true
+    }
+    changed
+}
+
+/// Starts a player. `extra` comes from the settings file.
+pub fn start_mpv(d: Dirs, volume: u64, extra: Vec<str>) needs { std.sys.Process } {
+    let argv: Vec<str> = [
+        "mpv", "--idle=yes", "--no-video", "--no-terminal", "--force-window=no", "--audio-display=no",
+        "--gapless-audio=yes", "--replaygain=track", "--keep-open=no", "--ytdl-format=bestaudio/best",
+    ]
+    argv.push("--input-ipc-server=${socket_path(d)}")
+    argv.push("--volume=${volume}")
+    for a in extra { argv.push(a.clone()) }
+    let _ = launch("${d.cache}/mpv.log", argv)
+}
+
+/// Connects, starting a player first if none is running.
+pub fn Player.ensure(mut p: Player, d: Dirs, volume: u64, extra: Vec<str>) -> bool needs {
+    std.sys.Unix, std.sys.Process, std.sys.Clock, std.os.Libc,
+} {
+    if p.fd >= 0 { return true }
+    let sock = socket_path(d)
+    if p.connect(sock) { return true }
+    start_mpv(d, volume, extra)
+    for _i in 0..150u64 {
+        std.time.sleep(std.time.millis(20))
+        if p.connect(sock) { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- what the keys do
+
+pub fn Player.add(mut p: Player, path: str, play_now: bool) needs { std.os.Libc } {
+    let at = p.queue.len()
+    p.command([quoted("loadfile"), quoted(path), quoted(if play_now { "append" } else { "append-play" })])
+    if play_now {
+        p.play(at)
+    }
+}
+
+pub fn Player.play(mut p: Player, at: u64) needs { std.os.Libc } {
+    p.command([quoted("playlist-play-index"), "${at}"])
+    p.set("pause", "false")
+}
+
+pub fn Player.toggle(mut p: Player) needs { std.os.Libc } {
+    if !p.has_current && p.queue.len() > 0 {
+        p.play(0)
+    } else {
+        p.command([quoted("cycle"), quoted("pause")])
+    }
+}
+
+pub fn Player.next(mut p: Player) needs { std.os.Libc } {
+    p.command([quoted("playlist-next"), quoted("weak")])
+}
+
+/// Back to the start of this song, or to the one before if it has only just begun.
+pub fn Player.previous(mut p: Player) needs { std.os.Libc } {
+    if p.pos > 3.0 || (p.index == 0 && !p.loop_all) {
+        p.seek_to(0.0)
+    } else {
+        p.command([quoted("playlist-prev"), quoted("weak")])
+    }
+}
+
+pub fn Player.seek(mut p: Player, by: i64) needs { std.os.Libc } {
+    if !p.has_current { return }
+    p.command([quoted("seek"), "${by}", quoted("relative+exact")])
+}
+
+pub fn Player.seek_to(mut p: Player, at: f64) needs { std.os.Libc } {
+    if !p.has_current { return }
+    p.command([quoted("seek"), "${secs_of(at)}", quoted("absolute+exact")])
+}
+
+pub fn Player.louder(mut p: Player, by: i64) needs { std.os.Libc } {
+    let now = p.volume.to_i64() + by
+    p.set("volume", "${std.num.clamp(now, 0, 130)}")
+    if p.mute { p.set("mute", "false") }
+}
+
+pub fn Player.toggle_mute(mut p: Player) needs { std.os.Libc } {
+    p.command([quoted("cycle"), quoted("mute")])
+}
+
+/// Off, then the whole queue, then this song.
+pub fn Player.cycle_repeat(mut p: Player) needs { std.os.Libc } {
+    if p.loop_one {
+        p.set("loop-file", quoted("no"))
+        p.set("loop-playlist", quoted("no"))
+    } else if p.loop_all {
+        p.set("loop-playlist", quoted("no"))
+        p.set("loop-file", quoted("inf"))
+    } else {
+        p.set("loop-playlist", quoted("inf"))
+    }
+}
+
+pub fn Player.toggle_shuffle(mut p: Player) needs { std.os.Libc } {
+    if p.shuffled {
+        p.command([quoted("playlist-unshuffle")])
+    } else {
+        p.command([quoted("playlist-shuffle")])
+    }
+    p.set("user-data/wax/shuffled", if p.shuffled { "false" } else { "true" })
+}
+
+pub fn Player.remove(mut p: Player, at: u64) needs { std.os.Libc } {
+    if at < p.queue.len() {
+        p.command([quoted("playlist-remove"), "${at}"])
+    }
+}
+
+/// Moves a queue entry one place up or down.
+pub fn Player.shift(mut p: Player, at: u64, down: bool) needs { std.os.Libc } {
+    if down {
+        if at + 1 >= p.queue.len() { return }
+        p.command([quoted("playlist-move"), "${at}", "${at + 2}"])
+    } else {
+        if at == 0 || at >= p.queue.len() { return }
+        p.command([quoted("playlist-move"), "${at}", "${at - 1}"])
+    }
+}
+
+pub fn Player.clear(mut p: Player) needs { std.os.Libc } {
+    p.command([quoted("stop")])
+    p.set("user-data/wax/shuffled", "false")
+}
+
+pub fn Player.quit(mut p: Player) needs { std.os.Libc } {
+    p.command([quoted("quit")])
+}
+
+/// The path playing now, or "".
+pub fn Player.current_path(p: Player) -> str {
+    if p.has_current && p.index < p.queue.len() { p.queue[p.index].path.clone() } else { "" }
+}

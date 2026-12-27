@@ -1,0 +1,430 @@
+/// Entry point: arguments, the terminal and the loop.
+namespace wax
+
+pub struct Options {
+    dir: str = ""
+    help: bool = false
+    version: bool = false
+    dump: bool = false
+    cols: u64 = 110
+    rows: u64 = 32
+    view: u64 = 0
+    zen: bool = false
+    /// A command such as `toggle`, with its arguments.
+    verb: str = ""
+    rest: Vec<str> = []
+    bad: str = ""
+}
+
+priv fn verbs() -> Vec<str> { ["toggle", "next", "prev", "stop", "status", "volume", "seek", "add", "get"] }
+
+pub fn parse_options(args: Vec<str>) -> Options {
+    let o = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        let value: str = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        // A command takes everything after it; options for wax itself come before.
+        if verbs().contains(arg) {
+            o.verb = arg
+            for j in i + 1..args.len() { o.rest.push(args[j].clone()) }
+            break
+        }
+        match arg {
+            "--help" | "-h" => { o.help = true },
+            "--version" | "-V" => { o.version = true },
+            "--dump" => { o.dump = true },
+            "--zen" => { o.zen = true },
+            "--view" => {
+                o.view = std.num.clamp(num(value), 1, VIEWS) - 1
+                i += 1
+            }
+            "--dir" => {
+                if value.len() == 0 { o.bad = "--dir needs a folder" }
+                o.dir = value
+                i += 1
+            }
+            "--size" => {
+                let p = value.split("x")
+                if p.len() == 2 {
+                    o.cols = std.num.clamp(num(p[0]), 10, 500)
+                    o.rows = std.num.clamp(num(p[1]), 4, 200)
+                    i += 1
+                } else {
+                    o.bad = "--size wants WIDTHxHEIGHT"
+                }
+            }
+            _ => { o.bad = "unknown argument ${arg}" },
+        }
+        i += 1
+    }
+    o
+}
+
+priv const USAGE: str = """
+wax: a music player for the terminal, with YouTube downloads
+Plays through mpv, downloads with yt-dlp. Early software, written in Blood (pre-alpha).
+
+usage: wax [--dir FOLDER]        open the player (press ? for the keys)
+       wax toggle                pause or resume
+       wax next | prev | stop
+       wax status                what is playing
+       wax volume [+5 | -5 | 60]
+       wax seek +10 | -10 | 90
+       wax add FILE|LINK...      put on the end of the queue
+       wax get LINK              download a song or a playlist
+       wax --version
+"""
+
+/// Cell height over width, in hundredths, from the terminal's size in cells and pixels.
+/// Terminals that report no pixel size get the usual 2 to 1.
+pub fn cell_aspect(cols: u64, rows: u64, width_px: u64, height_px: u64) -> u64 {
+    if cols == 0 || rows == 0 || width_px == 0 || height_px == 0 { return 200 }
+    std.num.clamp(height_px * cols * 100 / (rows * width_px), 160, 300)
+}
+
+/// Asks the terminal to use `color` around the cells too, or to go back to its own.
+pub fn ground_code(color: u32) -> str {
+    if color == CLEAR { return "\x1b]111\x07" }
+    let hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let out = "\x1b]11;#"
+    for i in 0..6u32 {
+        out.push(hex[((color >> (20u32 - i * 4u32)) & 15u32).to_u64()])
+    }
+    out.push("\x07")
+    out
+}
+
+/// Terminals that draw images with kitty's protocol. Not through tmux or ssh.
+priv fn shows_images() -> bool needs { std.sys.Env } {
+    let term = env_or("TERM", "")
+    let program = env_or("TERM_PROGRAM", "")
+    let can = term.contains("kitty") || term.contains("ghostty") || program == "WezTerm" || env_or("KITTY_WINDOW_ID", "").len() > 0
+    can && env_or("TMUX", "").len() == 0 && env_or("SSH_CONNECTION", "").len() == 0 && env_or("WAX_PLAIN", "").len() == 0
+}
+
+/// Only kitty draws text at twice the size; elsewhere the request would swallow the title.
+priv fn shows_big_text() -> bool needs { std.sys.Env } {
+    shows_images() && env_or("TERM", "").contains("kitty") && env_or("KITTY_WINDOW_ID", "").len() > 0
+}
+
+priv fn send(mut h: terminal.Host, text: str) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if text.len() == 0 { return }
+    let code: [u8] = text
+    let _ = h.write(code)
+}
+
+priv fn sgr(color: u32, which: u64) -> str {
+    if color == CLEAR { return "" }
+    ";${which};2;${(color >> 16u32) & 255u32};${(color >> 8u32) & 255u32};${color & 255u32}"
+}
+
+/// The escape codes that write the large text, and those that wipe it again.
+priv fn big_codes(a: App) -> (str, str) {
+    let draw = ""
+    let wipe = ""
+    for b in a.big {
+        let text = terminal.sanitize(b.text)
+        let paint = "\x1b[0;1${sgr(b.color, 38)}${sgr(a.theme.bg, 48)}m"
+        draw.push("\x1b7\x1b[${b.y + 1};${b.x + 1}H${paint}\x1b]66;s=2;${text}\x1b\\\x1b8")
+        let blank = ""
+        for _i in 0..b.w { blank.push(" ") }
+        let under = "\x1b[0${sgr(a.theme.bg, 48)}m"
+        wipe.push("\x1b7${under}\x1b[${b.y + 1};${b.x + 1}H${blank}\x1b[${b.y + 2};${b.x + 1}H${blank}\x1b8")
+    }
+    (draw, wipe)
+}
+
+/// What the words on screen depend on that changes by itself.
+priv fn words_stamp(a: App) -> str {
+    let line = if a.words.lines.len() > 0 { a.words.current(a.at) } else { 0 }
+    "${secs_of(a.at)}.${line}"
+}
+
+priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Command needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+} {
+    let buf: [u8; 4096] = [0; 4096]
+    let last = h.now()
+    let changed = true
+    let moving = false
+    let had_queue = false
+    let saved_rev = 0u64
+    let next_state = 0u64
+    let gfx = Gfx { dir: a.dirs.run.clone() }
+    let can_draw = a.images
+    let big_shown = ""
+    let big_wipe = ""
+    let stamp = ""
+    let title = ""
+    let ground = ground_code(CLEAR)
+    let grid_seen = (0u64, 0u64)
+    let ending: Command = .None
+    // Ask to be told when the window loses and regains the keyboard.
+    send(mut h, "\x1b[?1004h")
+    while ending == .None && h.is_tty() {
+        let now = h.now()
+        let dt = std.num.min(now - last, 300_000_000).to_f64() / 1_000_000_000.0
+        last = now
+        if a.tick(now) { changed = true }
+        let still_moving = a.animate(dt)
+        // One last frame after things come to rest.
+        let lively = still_moving || moving
+        moving = still_moving
+
+        // A player that has gone leaves an empty queue behind: that one is not to be saved.
+        if a.player.fd < 0 {
+            had_queue = false
+        } else if a.player.queue.len() > 0 {
+            had_queue = true
+        }
+        if had_queue && a.player.queue_rev != saved_rev {
+            saved_rev = a.player.queue_rev
+            save_queue(a.dirs, a.player)
+        }
+        if now >= next_state {
+            next_state = now + 5_000_000_000
+            save_position(a.dirs, a.player)
+        }
+
+        // A resize clears the screen, pictures and large text with it.
+        let grid = (u.cols.to_u64(), u.rows.to_u64())
+        if grid != grid_seen {
+            grid_seen = grid
+            ground = ground_code(CLEAR)
+            if can_draw { gfx.reset() }
+            big_shown = ""
+            big_wipe = ""
+            changed = true
+        }
+        let size = h.size()
+        a.cell_w = size.ws_col.to_u64()
+        a.cell_w = size.ws_xpixel.to_u64() / std.num.max(a.cell_w, 1)
+        a.cell_h = size.ws_ypixel.to_u64() / std.num.max(size.ws_row.to_u64(), 1)
+        let pictures = can_draw && a.cell_w >= 4 && a.cell_h >= 8
+        a.images = pictures
+        gfx.cell_w = a.cell_w
+        gfx.cell_h = a.cell_h
+
+        let fresh = words_stamp(a)
+        if fresh != stamp {
+            stamp = fresh
+            changed = true
+        }
+        // Without pictures every moving thing is made of text, as is the bare spectrum with them.
+        if lively && (!pictures || a.cfg.art == ART_BARS) { changed = true }
+
+        let repainted = changed
+        if changed {
+            changed = false
+            a.aspect = cell_aspect(size.ws_col.to_u64(), size.ws_row.to_u64(), size.ws_xpixel.to_u64(), size.ws_ypixel.to_u64())
+            terminal.clear(mut u.grid)
+            if pictures {
+                paint_pictures(mut u.grid, mut a, mut gfx, u.cols.to_u64(), u.rows.to_u64())
+                if a.thumb_job == 0 && a.thumb_want.len() > 0 {
+                    a.thumb_job = make_thumbs(a.dirs, a.cfg.music, a.thumb_want)
+                }
+            } else {
+                paint(mut u.grid, mut a, u.cols.to_u64(), u.rows.to_u64())
+            }
+            u.dirty = true
+        }
+
+        send(mut h, "\x1b[?2026h")
+        // The terminal fills the margin round the cells, and anything see-through, with this.
+        let wanted_ground = ground_code(a.theme.bg)
+        if wanted_ground != ground {
+            ground = wanted_ground
+            send(mut h, ground)
+        }
+        let large = if pictures { big_codes(a) } else { ("", "") }
+        // Old large text goes before the new words arrive, so that it cannot wipe them.
+        let replace = repainted && large.0 != big_shown
+        if replace { send(mut h, big_wipe) }
+        // Scrolling rows in place would drag pictures and large text along with them.
+        if pictures { u.enc.hard_scroll = false }
+        let bytes = u.present(0)
+        if !h.show(mut u, bytes) { break }
+        if replace {
+            send(mut h, large.0)
+            big_shown = large.0.clone()
+            big_wipe = large.1.clone()
+        }
+        if pictures && (repainted || lively) {
+            let scene = scene_now(mut a, mut gfx)
+            gfx.show(scene, repainted)
+            send(mut h, gfx.take())
+        }
+        send(mut h, "\x1b[?2026l")
+
+        let playing_text = a.now_text()
+        let wanted: str = if a.player.has_current { "${playing_text.0} - wax" } else { "wax" }
+        if wanted != title {
+            title = wanted
+            send(mut h, "\x1b]2;${terminal.sanitize(title)}\x07")
+        }
+
+        // Keys wake the read at once; otherwise sleep until the next thing to draw or check. A
+        // window without the keyboard is drawn a quarter as often.
+        let pause: u64 = if moving {
+            if !a.focused { 250 } else { 1000 / std.num.max(a.cfg.fps, 1) }
+        } else if a.playing() || a.pcm_job != 0 || a.art_job != 0 || a.thumb_job != 0 {
+            150
+        } else {
+            400
+        }
+        let got = h.read(u.wait_deadline(h.now() + pause * 1_000_000), mut buf)
+        if got < 0 { break }
+        u.keys_from_host(h)
+        let input: [u8] = if got > 0 { buf[0..got.to_u64()] } else { [] }
+        loop {
+            let ev = u.read_event(input)
+            match ev {
+                .None => break,
+                .Key { code, mods, kind, .. } => {
+                    if kind != terminal.KEY_RELEASE {
+                        changed = true
+                        let cmd = on_key(mut a, code, mods)
+                        if cmd != .None {
+                            ending = cmd
+                            break
+                        }
+                    }
+                }
+                .Mouse { kind, button, col, row, .. } => {
+                    if kind != terminal.MOUSE_MOVE && kind != terminal.MOUSE_RELEASE {
+                        changed = true
+                        on_mouse(mut a, kind, button, col.to_u64(), row.to_u64())
+                    }
+                }
+                .Paste { span } => {
+                    changed = true
+                    let from = span.off.to_u64()
+                    let to = from + span.len.to_u64()
+                    if to <= input.len() {
+                        let text: str = try { std.text.from_utf8_slice(input[from..to])? } catch { std.Malformed { .. } => "" }
+                        on_paste(mut a, text)
+                    }
+                }
+                .Focus { gained } => {
+                    a.focused = gained
+                    changed = true
+                }
+                .Resize { .. } => { changed = true }
+                _ => {}
+            }
+        }
+    }
+    send(mut h, "\x1b[?1004l")
+    if can_draw {
+        gfx.reset()
+        send(mut h, gfx.take())
+    }
+    if ground != ground_code(CLEAR) { send(mut h, ground_code(CLEAR)) }
+    if ending == .None { .Quit } else { ending }
+}
+
+/// One frame as plain text, for tests and bug reports.
+priv fn dump(mut a: App, o: Options) -> str needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Env, std.os.Libc,
+} {
+    let _ = a.player.connect(socket_path(a.dirs))
+    // Long enough for a big folder to be read for the first time.
+    for _i in 0..1500u64 {
+        std.time.sleep(std.time.millis(20))
+        let _ = a.tick(_i * 20_000_000)
+        if _i > 20 && a.probe_job == 0 && a.art_job == 0 && a.pcm_job == 0 { break }
+    }
+    for _i in 0..30u64 { let _ = a.animate(0.05) }
+    a.view = o.view
+    a.zen = o.zen
+    a.stale = true
+    let u = terminal.Screen.new(terminal.look_from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark), o.cols.to_u16(), o.rows.to_u16())
+    paint(mut u.grid, mut a, o.cols, o.rows)
+    let out = ""
+    for row in 0..o.rows {
+        for col in 0..o.cols {
+            out.push(terminal.cell_text(u.grid, col, row))
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+    } {
+        let o = parse_options(std.os.args())
+        if o.help {
+            std.sys.Stdio.write_out(USAGE) ?? ()
+            return 0
+        }
+        if o.bad.len() > 0 {
+            std.sys.Stdio.eprintln("wax: ${o.bad} (--help lists the commands)")
+            return 2
+        }
+        if o.version {
+            std.sys.Stdio.write_out("wax ${VERSION}\n") ?? ()
+            return 0
+        }
+        let d = find_dirs()
+        make_dirs(d)
+        let cfg = load_config(d, o.dir)
+        if o.verb.len() > 0 { return remote(d, cfg, o.verb, o.rest) }
+
+        for tool in ["mpv", "ffmpeg", "ffprobe", "yt-dlp"] {
+            if run_text(["sh", "-c", r#"command -v "$1""#, "sh", tool.clone()]).len() == 0 {
+                std.sys.Stdio.eprintln("wax: ${tool} is not installed, and wax needs it")
+                return 1
+            }
+        }
+
+        let a = App.open(d, cfg)
+        a.stamp = wall_stamp()
+        a.lib.scan(a.dirs)
+        a.probe_job = a.lib.probe(a.dirs)
+        a.reload_lists()
+        if o.dump {
+            std.sys.Stdio.write_out(dump(mut a, o)) ?? ()
+            return 0
+        }
+        a.downloads = pending_downloads(a.dirs)
+
+        let h = terminal.Host.open_options(terminal.HostOptions {})
+        if !h.is_tty() {
+            let _ = terminal.Host.close(move h)
+            std.sys.Stdio.eprintln("wax: needs a terminal")
+            return 2
+        }
+        // Carry on with a running player, or bring back the last queue.
+        if !a.player.connect(socket_path(a.dirs)) && read_or_empty("${a.dirs.data}/queue.m3u").trim().len() > 0 {
+            let _ = a.ensure_player()
+        }
+        // The queue is what you were listening to; an empty one sends you to the library.
+        a.view = o.view
+        a.zen = o.zen
+        a.images = shows_images()
+        a.big_text = shows_big_text()
+        let ws = h.size()
+        let caps = terminal.caps_from_env()
+        let u = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
+        let ending = run_loop(mut a, mut h, mut u)
+        let status = terminal.Host.close(move h).to_u8()
+
+        if a.player.fd >= 0 {
+            save_queue(a.dirs, a.player)
+            save_position(a.dirs, a.player)
+            a.cfg.volume = a.player.volume
+            // Leave a player behind only while it is making sound.
+            if ending == .Stop || !a.playing() {
+                a.player.quit()
+            } else {
+                std.sys.Stdio.write_out("still playing · wax toggle pauses, wax stop ends it\n") ?? ()
+            }
+            a.player.close()
+        }
+        save_config(a.dirs, a.cfg)
+        status
+    }
+}

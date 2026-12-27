@@ -1,0 +1,10 @@
+Package {
+    name: "wax"
+    version: "0.1.0"
+    entry: "wax.main"
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

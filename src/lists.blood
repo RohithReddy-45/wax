@@ -1,0 +1,264 @@
+/// The list side of the screen: queue, library, playlists and YouTube.
+namespace wax
+
+/// Scrolls so the cursor is inside the window.
+priv fn settle(mut c: Cursor, count: u64, page: u64) {
+    c.page = std.num.max(page, 1)
+    if c.at < c.top { c.top = c.at }
+    if c.at >= c.top + c.page { c.top = c.at + 1 - c.page }
+    let most = if count > c.page { count - c.page } else { 0 }
+    c.top = std.num.min(c.top, most)
+}
+
+/// Three small bars that dance beside the song being played.
+priv fn equaliser(mut g: terminal.Grid, a: App, x: u64, y: u64, bg: u32) {
+    let picks = [3u64, 12, 24]
+    for i in 0..3u64 {
+        // A stream has no file to analyse, so its bars keep a resting shape.
+        let resting = if i == 0 { 0.3 } else if i == 1 { 0.7 } else { 0.45 }
+        let v = if a.playing() && a.sound.samples > 0 { a.bars[picks[i]] } else { resting }
+        // The root lifts quiet passages, so these three small bars stay lively.
+        let level = std.num.clamp(secs_of(std.f64.sqrt(v) * 8.0 + 0.5), 1, 8)
+        dot(mut g, x + i, y, 0x2580 + level.to_u32(), ink(a.theme.accent, bg))
+    }
+}
+
+/// Where the artist and album columns start within `room`, or `room` when there is none.
+priv fn columns(room: u64, has_album: bool) -> (u64, u64) {
+    if room >= 84 && has_album {
+        (room * 44 / 100, room * 74 / 100)
+    } else if room >= 44 {
+        (room * 60 / 100, room)
+    } else {
+        (room, room)
+    }
+}
+
+/// Faint names over the columns of a list of songs.
+priv fn paint_labels(mut g: terminal.Grid, a: App, r: Rect) {
+    if a.rows.len() == 0 || a.rows[0].kind != ROW_SONG || r.w < 30 { return }
+    let t = a.theme
+    let faint = ink(mix(t.dim, t.bg, 1, 3), t.bg)
+    let x = r.x + 6
+    let room = r.w - 13
+    let cols = columns(room, a.rows[0].extra.len() > 0)
+    put_right(mut g, r.x + 1, r.x + 5, r.y, "#", faint)
+    let _ = put(mut g, x, r.y, room, "TITLE", faint)
+    if cols.0 < room { let _ = put(mut g, x + cols.0, r.y, room - cols.0, "ARTIST", faint) }
+    if cols.1 < room { let _ = put(mut g, x + cols.1, r.y, room - cols.1, "ALBUM", faint) }
+    put_right(mut g, x + room, r.x + r.w - 1, r.y, "TIME", faint)
+}
+
+priv fn paint_row(mut g: terminal.Grid, mut a: App, r: Rect, y: u64, i: u64, playing: str) {
+    let t = a.theme
+    let c = a.cursors[a.view]
+    let selected = i == c.at && !a.picking
+    let bg = if selected { t.select } else { t.bg }
+    fill(mut g, box_at(r.x, y, r.w, 1), bg)
+    if selected { dot(mut g, r.x, y, 0x258C, ink(t.accent, bg)) }
+    a.hot.push(Hot { r: box_at(r.x, y, r.w, 1), kind: HOT_ROW, n: i })
+
+    let kind = a.rows[i].kind
+    let is_current = kind == ROW_SONG && playing.len() > 0 && a.rows[i].path == playing && (a.view != V_QUEUE || a.rows[i].n == a.player.index)
+    if is_current {
+        equaliser(mut g, a, r.x + 2, y, bg)
+    } else if kind == ROW_GROUP || kind == ROW_LIST {
+        let _ = put(mut g, r.x + 3, y, 1, "▸", ink(t.accent2, bg))
+    } else {
+        put_right(mut g, r.x + 1, r.x + 5, y, "${i + 1}", ink(t.dim, bg))
+    }
+
+    let right = a.rows[i].right.clone()
+    let tail = std.num.max(width(right), 5) + 2
+    if r.w < 14 + tail { return }
+    let x = r.x + 6
+    let room = r.w - 6 - tail
+    let main = a.rows[i].main.clone()
+    let sub = a.rows[i].sub.clone()
+    let extra = a.rows[i].extra.clone()
+    let title = if is_current { strong(t.accent, bg) } else if selected { strong(t.text, bg) } else { ink(t.text, bg) }
+    if kind == ROW_GROUP || kind == ROW_LIST {
+        let _ = put(mut g, x, y, room, main, title)
+    } else {
+        let cols = columns(room, extra.len() > 0)
+        let _ = put(mut g, x, y, if cols.0 < room { cols.0 - 2 } else { room }, main, title)
+        if cols.0 < room {
+            let width = if cols.1 < room { cols.1 - cols.0 - 2 } else { room - cols.0 - 1 }
+            let _ = put(mut g, x + cols.0, y, width, sub, ink(t.soft, bg))
+        }
+        if cols.1 < room { let _ = put(mut g, x + cols.1, y, room - cols.1 - 1, extra, ink(t.dim, bg)) }
+    }
+    put_right(mut g, x + room, r.x + r.w - 1, y, right, ink(if selected { t.soft } else { t.dim }, bg))
+}
+
+priv fn paint_empty(mut g: terminal.Grid, a: App, r: Rect, head: str, hint: str) {
+    if r.h == 0 { return }
+    let t = a.theme
+    let y = r.y + (if r.h > 4 { r.h / 2 - 1 } else { 0 })
+    put_center(mut g, r.x + 1, if r.w > 2 { r.w - 2 } else { r.w }, y, head, strong(t.soft, t.bg))
+    if r.h > 2 {
+        put_center(mut g, r.x + 1, if r.w > 2 { r.w - 2 } else { r.w }, y + 2, hint, ink(t.dim, t.bg))
+    }
+}
+
+priv fn paint_rows(mut g: terminal.Grid, mut a: App, r: Rect) {
+    if r.h == 0 { return }
+    let count = a.rows.len()
+    let c = a.cursors[a.view]
+    settle(mut c, count, r.h)
+    a.cursors[a.view] = c
+    if count == 0 {
+        if a.filter.len() > 0 {
+            paint_empty(mut g, a, r, "Nothing matches", "esc clears the filter")
+        } else if a.view == V_QUEUE {
+            paint_empty(mut g, a, r, "Your queue is empty", "2 browse your library · y get music from YouTube")
+        } else if a.view == V_LIBRARY {
+            paint_empty(mut g, a, r, "No music in ${a.cfg.music}", "y downloads some · u looks again")
+        } else if a.view == V_LISTS {
+            paint_empty(mut g, a, r, "No playlists yet", "S saves the queue as one")
+        } else if a.searching != 0 {
+            paint_empty(mut g, a, r, "Searching…", a.searched)
+        } else {
+            paint_empty(mut g, a, r, "Get music from YouTube", "press y, then paste a link or type a song name")
+        }
+        return
+    }
+    let playing = a.player.current_path()
+    for line in 0..r.h {
+        let i = c.top + line
+        if i >= count { break }
+        paint_row(mut g, mut a, r, r.y + line, i, playing)
+    }
+    // Where this window sits in the whole list.
+    if count > r.h {
+        let size = std.num.max(r.h * r.h / count, 1)
+        let at = c.top * (r.h - size) / std.num.max(count - r.h, 1)
+        for line in 0..size {
+            dot(mut g, r.x + r.w - 1, r.y + at + line, 0x2595, ink(mix(a.theme.dim, a.theme.bg, 1, 3), a.theme.bg))
+        }
+    }
+}
+
+/// A heading line: what is being looked at, and the filter.
+priv fn paint_heading(mut g: terminal.Grid, mut a: App, r: Rect) {
+    let t = a.theme
+    let x = r.x + 2
+    let end = r.x + r.w
+    if a.view == V_LIBRARY {
+        let names = ["songs", "artists", "albums", "recent"]
+        for i in 0..names.len() {
+            if x + names[i].len() + 2 >= end { break }
+            let on = i == a.group
+            let style = if on { strong(t.bg, t.accent) } else { ink(t.dim, t.bg) }
+            let used = put(mut g, x, r.y, end - x, " ${names[i]} ", style)
+            a.hot.push(Hot { r: box_at(x, r.y, used, 1), kind: HOT_GROUP, n: i })
+            x += used + 1
+        }
+        if a.open_group.len() > 0 && x + 4 < end {
+            let _ = put(mut g, x, r.y, end - x - 1, "› ${a.open_group}", strong(t.text, t.bg))
+        }
+    } else if a.view == V_LISTS {
+        let what = if a.open_list.len() > 0 { "playlists › ${a.open_list}" } else { "playlists" }
+        let _ = put(mut g, x, r.y, end - x, what, strong(t.soft, t.bg))
+    } else if a.view == V_QUEUE {
+        let total = 0u64
+        for row in a.player.queue {
+            if a.lib.index_of(row.path) is .Some(i) { total += a.lib.tracks[i].secs }
+        }
+        let songs = a.player.queue.len()
+        let what = if songs == 0 {
+            "up next"
+        } else if total < 60 {
+            "up next · ${count_of(songs, "song")}"
+        } else {
+            "up next · ${count_of(songs, "song")} · ${span(total)}"
+        }
+        let _ = put(mut g, x, r.y, end - x, what, strong(t.soft, t.bg))
+    }
+    if a.filter.len() > 0 || a.typing == TYPE_FILTER {
+        let cursor = if a.typing == TYPE_FILTER { "▏" } else { "" }
+        let text = "/${a.filter}${cursor}  ${a.rows.len()}"
+        put_right(mut g, x + 1, end - 2, r.y, text, strong(t.accent, t.bg))
+    }
+}
+
+priv fn paint_search(mut g: terminal.Grid, mut a: App, r: Rect) {
+    if r.w < 12 { return }
+    let t = a.theme
+    let on = a.typing == TYPE_SEARCH
+    let field = box_at(r.x + 1, r.y, r.w - 2, 1)
+    let bg = if t.bg == CLEAR { CLEAR } else { t.surface }
+    fill(mut g, field, bg)
+    a.hot.push(Hot { r: field, kind: HOT_SEARCH })
+    let _ = put(mut g, field.x + 1, r.y, 2, if on { "›" } else { "y" }, strong(t.accent, bg))
+    let room = field.w - 5
+    if a.input.len() == 0 {
+        let hint = if on { "paste a YouTube link, or type a song" } else { "search or paste a link" }
+        let _ = put(mut g, field.x + 3, r.y, room, "${if on { "▏" } else { "" }}${hint}", ink(t.dim, bg))
+    } else {
+        // Show the end of a long address, where the typing is.
+        let text = a.input.clone()
+        if width(text) + 1 > room { text = ui.tokens.fit(a.input, room - 1, .Left) }
+        let _ = put(mut g, field.x + 3, r.y, room, "${text}${if on { "▏" } else { "" }}", ink(t.text, bg))
+    }
+}
+
+priv fn paint_downloads(mut g: terminal.Grid, mut a: App, r: Rect) {
+    if r.h < 2 { return }
+    let t = a.theme
+    rule(mut g, r.x + 1, r.y, r.w - 2, t.line, t.bg)
+    let _ = put(mut g, r.x + 3, r.y, r.w - 4, " downloads ", strong(t.soft, t.bg))
+    let line = 1u64
+    let i = a.downloads.len()
+    while i > 0 && line < r.h {
+        i -= 1
+        let done = a.downloads[i].done
+        let failed = a.downloads[i].error.len() > 0
+        let name = a.downloads[i].title.clone()
+        let of = a.downloads[i].of
+        let count = if of > 1 { "${a.downloads[i].item}/${of} " } else { "" }
+        let label = "${count}${name}"
+        let left = std.num.max(r.w * 55 / 100, 10)
+        let y = r.y + line
+        let mark = if !done { "↓" } else if failed { "✗" } else { "✓" }
+        let color = if !done { t.accent } else if failed { t.bad } else { t.good }
+        let _ = put(mut g, r.x + 2, y, 1, mark, strong(color, t.bg))
+        let _ = put(mut g, r.x + 4, y, if left > 5 { left - 5 } else { 1 }, label, ink(t.text, t.bg))
+        let x = r.x + left
+        let room = if r.x + r.w > x + 1 { r.x + r.w - x - 1 } else { 0 }
+        if done {
+            let saved = a.downloads[i].saved
+            let note: str = if failed {
+                a.downloads[i].error.clone()
+            } else if saved == 0 {
+                "already in your library"
+            } else {
+                "saved ${count_of(saved, "song")}"
+            }
+            let _ = put(mut g, x, y, room, note, ink(if failed { t.bad } else { t.dim }, t.bg))
+        } else if room > 14 {
+            meter(mut g, t, x, y, room - 7, a.downloads[i].percent * 10, t.bg)
+            put_right(mut g, x + room - 6, x + room, y, "${a.downloads[i].percent}%", ink(t.soft, t.bg))
+        } else {
+            let _ = put(mut g, x, y, room, "${a.downloads[i].percent}%", ink(t.soft, t.bg))
+        }
+        line += 1
+    }
+}
+
+pub fn paint_list(mut g: terminal.Grid, mut a: App, r: Rect) {
+    if r.w < 12 || r.h < 3 { return }
+    let body = box_at(r.x, r.y + 2, r.w, r.h - 2)
+    if a.view == V_YOUTUBE {
+        paint_search(mut g, mut a, box_at(r.x, r.y, r.w, 1))
+        let downloads: u64 = if a.downloads.len() > 0 && body.h >= 6 { std.num.min(a.downloads.len() + 1, std.num.max(body.h / 3, 3)) } else { 0 }
+        paint_rows(mut g, mut a, box_at(body.x, body.y, body.w, body.h - downloads))
+        if downloads > 0 {
+            paint_downloads(mut g, mut a, box_at(body.x, body.y + body.h - downloads, body.w, downloads))
+        }
+        return
+    }
+    paint_heading(mut g, mut a, box_at(r.x, r.y, r.w, 1))
+    paint_rows(mut g, mut a, body)
+    paint_labels(mut g, a, box_at(r.x, r.y + 1, r.w, 1))
+}

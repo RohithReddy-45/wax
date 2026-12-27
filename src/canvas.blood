@@ -1,0 +1,163 @@
+/// An RGBA picture and the few shapes drawn on it, anti-aliased by distance. For terminals that
+/// show real images.
+namespace wax
+
+pub struct Canvas {
+    w: u64
+    h: u64
+    /// Straight (not premultiplied) RGBA.
+    px: Vec<u8>
+}
+
+pub fn canvas(w: u64, h: u64) -> Canvas { Canvas { w, h, px: Vec.filled(w * h * 4, 0u8) } }
+
+/// Paints pixel `i` with `color` at `alpha` (0 to 255) over what is there.
+pub fn Canvas.over(mut c: Canvas, i: u64, color: u32, alpha: u64) {
+    if alpha == 0 { return }
+    let j = i * 4
+    let r = ((color >> 16u32) & 255).to_u64()
+    let g = ((color >> 8u32) & 255).to_u64()
+    let b = (color & 255).to_u64()
+    let under = c.px[j + 3].to_u64()
+    if alpha >= 255 || under == 0 {
+        c.px[j] = r.to_u8()
+        c.px[j + 1] = g.to_u8()
+        c.px[j + 2] = b.to_u8()
+        c.px[j + 3] = std.num.min(alpha, 255).to_u8()
+        return
+    }
+    let keep = under * (255 - alpha) / 255
+    let total = alpha + keep
+    c.px[j] = ((r * alpha + c.px[j].to_u64() * keep) / total).to_u8()
+    c.px[j + 1] = ((g * alpha + c.px[j + 1].to_u64() * keep) / total).to_u8()
+    c.px[j + 2] = ((b * alpha + c.px[j + 2].to_u64() * keep) / total).to_u8()
+    c.px[j + 3] = std.num.min(total, 255).to_u8()
+}
+
+/// How much of a pixel lies inside a shape whose edge is `distance` away (negative inside).
+pub fn coverage(distance: f64, alpha: u64) -> u64 {
+    let v = 0.5 - distance
+    if v <= 0.0 { return 0 }
+    if v >= 1.0 { return alpha }
+    (v * alpha.to_f64()).to_u64()
+}
+
+/// The pixels a shape between these corners can touch: columns and rows, clipped to the picture.
+priv fn Canvas.span(c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64) -> (u64, u64, u64, u64) {
+    let left = std.num.min(std.f64.floor(x0 - 1.0).to_u64(), c.w)
+    let top = std.num.min(std.f64.floor(y0 - 1.0).to_u64(), c.h)
+    let right = std.num.min((x1 + 2.0).to_u64(), c.w)
+    let bottom = std.num.min((y1 + 2.0).to_u64(), c.h)
+    (left, top, right, bottom)
+}
+
+pub fn Canvas.circle(mut c: Canvas, cx: f64, cy: f64, radius: f64, color: u32, alpha: u64) {
+    let at = c.span(cx - radius, cy - radius, cx + radius, cy + radius)
+    for y in at.1..at.3 {
+        let dy = y.to_f64() + 0.5 - cy
+        for x in at.0..at.2 {
+            let dx = x.to_f64() + 0.5 - cx
+            let a = coverage(std.f64.sqrt(dx * dx + dy * dy) - radius, alpha)
+            c.over(y * c.w + x, color, a)
+        }
+    }
+}
+
+/// A line with round ends.
+pub fn Canvas.capsule(mut c: Canvas, ax: f64, ay: f64, bx: f64, by: f64, radius: f64, color: u32, alpha: u64) {
+    let at = c.span(
+        std.f64.minimum(ax, bx) - radius, std.f64.minimum(ay, by) - radius,
+        std.f64.maximum(ax, bx) + radius, std.f64.maximum(ay, by) + radius,
+    )
+    let vx = bx - ax
+    let vy = by - ay
+    let len = vx * vx + vy * vy
+    for y in at.1..at.3 {
+        let py = y.to_f64() + 0.5 - ay
+        for x in at.0..at.2 {
+            let px = x.to_f64() + 0.5 - ax
+            let t = if len > 0.0 { (px * vx + py * vy) / len } else { 0.0 }
+            let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+            let dx = px - vx * k
+            let dy = py - vy * k
+            let a = coverage(std.f64.sqrt(dx * dx + dy * dy) - radius, alpha)
+            c.over(y * c.w + x, color, a)
+        }
+    }
+}
+
+/// A rectangle with rounded corners, `half_len` along the direction `angle` and `half_wide`
+/// across it.
+pub fn Canvas.slab(
+    mut c: Canvas, cx: f64, cy: f64, half_len: f64, half_wide: f64, angle: f64, round: f64, color: u32, alpha: u64,
+) {
+    let reach = half_len + half_wide
+    let at = c.span(cx - reach, cy - reach, cx + reach, cy + reach)
+    let cos = std.f64.cos(angle)
+    let sin = std.f64.sin(angle)
+    for y in at.1..at.3 {
+        let dy = y.to_f64() + 0.5 - cy
+        for x in at.0..at.2 {
+            let dx = x.to_f64() + 0.5 - cx
+            let along = std.f64.abs(dx * cos + dy * sin) - half_len + round
+            let across = std.f64.abs(dy * cos - dx * sin) - half_wide + round
+            let ox = std.f64.maximum(along, 0.0)
+            let oy = std.f64.maximum(across, 0.0)
+            let inside = std.f64.minimum(std.f64.maximum(along, across), 0.0)
+            let d = std.f64.sqrt(ox * ox + oy * oy) + inside - round
+            c.over(y * c.w + x, color, coverage(d, alpha))
+        }
+    }
+}
+
+/// A card: a filled rectangle with rounded corners and a hairline edge. Meant for an empty area.
+pub fn Canvas.panel(
+    mut c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64, radius: f64, fill: u32, fill_alpha: u64, edge: u32, edge_alpha: u64,
+) {
+    let cx = (x0 + x1) / 2.0
+    let cy = (y0 + y1) / 2.0
+    let hw = (x1 - x0) / 2.0
+    let hh = (y1 - y0) / 2.0
+    let r = std.f64.minimum(radius, std.f64.minimum(hw, hh))
+    let at = c.span(x0, y0, x1, y1)
+    for y in at.1..at.3 {
+        let ay = std.f64.abs(y.to_f64() + 0.5 - cy) - hh + r
+        for x in at.0..at.2 {
+            let ax = std.f64.abs(x.to_f64() + 0.5 - cx) - hw + r
+            // Most of a card is well inside it, where no root is needed.
+            let d = if ax > 0.0 && ay > 0.0 { std.f64.sqrt(ax * ax + ay * ay) - r } else { std.f64.maximum(ax, ay) - r }
+            let inside = coverage(d, 255)
+            if inside == 0 { continue }
+            let i = y * c.w + x
+            c.over(i, fill, fill_alpha * inside / 255)
+            if edge_alpha > 0 && d > -1.5 { c.over(i, edge, edge_alpha * inside / 255) }
+        }
+    }
+}
+
+pub fn Canvas.triangle(mut c: Canvas, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, color: u32, alpha: u64) {
+    let at = c.span(
+        std.f64.minimum(ax, std.f64.minimum(bx, cx)), std.f64.minimum(ay, std.f64.minimum(by, cy)),
+        std.f64.maximum(ax, std.f64.maximum(bx, cx)), std.f64.maximum(ay, std.f64.maximum(by, cy)),
+    )
+    // Which way round the corners go, so that "inside" is negative on every side.
+    let turn = if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) >= 0.0 { 1.0 } else { -1.0 }
+    let sides: [(f64, f64, f64, f64); 3] = [(ax, ay, bx, by), (bx, by, cx, cy), (cx, cy, ax, ay)]
+    for y in at.1..at.3 {
+        for x in at.0..at.2 {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let d = -1000000.0
+            for i in 0..3u64 {
+                let e = sides[i]
+                let vx = e.2 - e.0
+                let vy = e.3 - e.1
+                let len = std.f64.sqrt(vx * vx + vy * vy)
+                if len <= 0.0 { continue }
+                let out = turn * ((px - e.0) * vy - (py - e.1) * vx) / len
+                d = std.f64.maximum(d, out)
+            }
+            c.over(y * c.w + x, color, coverage(d, alpha))
+        }
+    }
+}
