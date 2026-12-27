@@ -4,6 +4,8 @@ Package {
     entry: "wax.main"
     ffi: Ffi {
         symbols: ["CreateFileW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetConsoleWindow", "GetClassNameA"]
+        // Asking the console window its class. Named here so that a build on Windows links it too.
+        windows: Link { libs: ["user32"] }
     }
     deps: [
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
