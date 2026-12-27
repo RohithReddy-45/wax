@@ -188,10 +188,10 @@ pub fn pending_downloads(d: Dirs) -> Vec<Download> needs { std.sys.Fs, std.sys.P
     out
 }
 
-/// What the library holds, for a download to be checked against: `[seconds, title, path]`.
+/// What the library holds, for a download to be checked against: `[seconds, title, path, video]`.
 pub fn held_songs(lib: Library) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = []
-    for t in lib.tracks { out.push(["${t.secs}", t.title.clone(), t.path.clone()]) }
+    for t in lib.tracks { out.push(["${t.secs}", t.title.clone(), t.path.clone(), video_id(t.url)]) }
     out
 }
 
