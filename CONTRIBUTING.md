@@ -26,6 +26,7 @@ blood test                               # tests
 blood lint                               # advice and warnings
 blood build wax.main -o wax              # binary
 ./wax --dump --size 120x34               # one frame as text, no terminal needed
+scripts/smoke.sh ./wax                   # drive a real player, silently, in a throwaway home
 ```
 
 See [docs/architecture.md](docs/architecture.md) for where things live.
