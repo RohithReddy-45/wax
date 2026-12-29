@@ -140,8 +140,8 @@ pub fn geometry(side: u64) -> Geometry {
 /// A steady pseudo-random number (0 to 1) for each groove.
 priv fn grain(ring: u64) -> f64 { (((ring * 2654435761) >> 9) % 1000).to_f64() / 1000.0 }
 
-/// The colour of the bare vinyl `d` from the centre, at angle `turn`.
-priv fn vinyl(d: f64, turn: f64, r: f64, accent: u32, accent2: u32) -> u32 {
+/// The colour of the bare vinyl at `dx`, `dy` from the centre, `d` away.
+priv fn vinyl(dx: f64, dy: f64, d: f64, r: f64, accent: u32, accent2: u32) -> u32 {
     let q = d / r
     let noise = grain((d / 2.0).to_u64())
     let grooved = q > 0.61 && q < 0.955 && std.f64.abs(q - 0.72) > 0.007 && std.f64.abs(q - 0.845) > 0.007
@@ -158,13 +158,14 @@ priv fn vinyl(d: f64, turn: f64, r: f64, accent: u32, accent2: u32) -> u32 {
     }
     let v = level.to_u64()
     let color = rgb(v, v, v + 4)
-    // Light off the grooves: two broad wedges, broken up by the grooves' own unevenness.
-    let near = std.f64.cos(2.0 * (turn + 0.82))
+    // Light off the grooves: two broad wedges, broken up by the grooves' own unevenness. This is the
+    // cosine of twice (the angle + 0.82), written without finding the angle.
+    let near: f64 = if d > 0.0 { ((dx * dx - dy * dy) * -0.0691276 - 2.0 * dx * dy * 0.9976080) / (d * d) } else { 0.0 }
     if near > 0.0 {
         let n2 = near * near
         let n8 = n2 * n2 * n2 * n2
         let strength = n8 * (if grooved { 0.20 + noise * 0.22 } else { 0.16 })
-        let tint = mix(0xffffff, if std.f64.cos(turn + 0.82) > 0.0 { accent } else { accent2 }, 2, 5)
+        let tint = mix(0xffffff, if dx * 0.6822212 - dy * 0.7311459 > 0.0 { accent } else { accent2 }, 2, 5)
         color = mix(color, tint, (strength * 1000.0).to_u64(), 1000)
     }
     color
@@ -193,7 +194,7 @@ pub fn disc_picture(g: Geometry, t: Theme) -> Canvas {
             }
             let inside = coverage(d - r, 255)
             if inside > 0 {
-                out.over(i, vinyl(d, std.f64.atan2(dy, dx), r, t.accent, t.accent2), inside)
+                out.over(i, vinyl(dx, dy, d, r, t.accent, t.accent2), inside)
             }
         }
     }
@@ -243,73 +244,55 @@ pub fn scaled(art: Vec<u8>, side: u64, to: u64) -> Vec<u8> {
     out
 }
 
-/// Turns of the label, all in one picture: the terminal shows one part at a time.
+/// Angles the label turns through, one picture each.
 pub const TURNS: u64 = 48
 
-@derive(Copy)
-pub struct Atlas {
-    /// Side of one frame.
-    cell: u64
-    cols: u64
-}
+/// Side of the square the turning label is drawn in.
+pub fn label_size(g: Geometry) -> u64 { std.f64.floor(g.label * 2.0).to_u64() + 3 }
 
-/// How big the label's frames are and how they are laid out.
-pub fn label_layout(g: Geometry) -> Atlas {
-    let cell = std.f64.floor(g.label * 2.0).to_u64() + 3
-    Atlas { cell, cols: std.num.clamp(4096 / std.num.max(cell, 1), 1, 12) }
-}
-
-/// The label, turned `TURNS` ways, with the spindle through it.
-pub fn label_picture(g: Geometry, t: Theme, art: Vec<u8>, side: u64) -> Canvas {
-    let atlas = label_layout(g)
-    let rows = (TURNS + atlas.cols - 1) / atlas.cols
-    let out = canvas(atlas.cell * atlas.cols, atlas.cell * rows)
+/// The label with the cover on it (`art`, `side` pixels square; none below 2), turned to `turn` of
+/// `TURNS`. One angle at a time: a new size or cover costs one picture, not all of them. The cover
+/// is best shrunk to the label's size beforehand, once for all the angles.
+pub fn label_picture(g: Geometry, t: Theme, art: Vec<u8>, side: u64, turn: u64) -> Canvas {
+    let cell = label_size(g)
+    let out = canvas(cell, cell)
     let printed = side >= 2 && art.len() == side * side * 3
-    let small: Vec<u8> = []
-    let small_side = std.num.clamp(atlas.cell, 2, std.num.max(side, 2))
-    if printed { small = scaled(art, side, small_side) }
-    let half = atlas.cell.to_f64() / 2.0
-    for turn in 0..TURNS {
-        let angle = turn.to_f64() * 6.283185307179586 / TURNS.to_f64()
-        let cos = std.f64.cos(angle)
-        let sin = std.f64.sin(angle)
-        let left = (turn % atlas.cols) * atlas.cell
-        let top = (turn / atlas.cols) * atlas.cell
-        for y in 0..atlas.cell {
-            let dy = y.to_f64() + 0.5 - half
-            for x in 0..atlas.cell {
-                let dx = x.to_f64() + 0.5 - half
-                let d = std.f64.sqrt(dx * dx + dy * dy)
-                let inside = coverage(d - g.label, 255)
-                if inside == 0 { continue }
-                let u = (dx * cos + dy * sin) / g.label
-                let v = (dy * cos - dx * sin) / g.label
-                let color = if printed {
-                    sample_at(small, small_side, u, v)
+    let half = cell.to_f64() / 2.0
+    let angle = (turn % TURNS).to_f64() * 6.283185307179586 / TURNS.to_f64()
+    let cos = std.f64.cos(angle)
+    let sin = std.f64.sin(angle)
+    for y in 0..cell {
+        let dy = y.to_f64() + 0.5 - half
+        for x in 0..cell {
+            let dx = x.to_f64() + 0.5 - half
+            let d = std.f64.sqrt(dx * dx + dy * dy)
+            let inside = coverage(d - g.label, 255)
+            if inside == 0 { continue }
+            let u = (dx * cos + dy * sin) / g.label
+            let v = (dy * cos - dx * sin) / g.label
+            let color = if printed {
+                sample_at(art, side, u, v)
+            } else {
+                let base = mix(t.accent, t.accent2, (clamp01(v * 0.5 + 0.5) * 100.0).to_u64(), 100)
+                let far = u * u + v * v
+                // A printed band, so that the turning shows.
+                if (far > 0.40 && far < 0.50) || (std.f64.abs(v + 0.42) < 0.07 && std.f64.abs(u) < 0.42) {
+                    mix(base, 0x000000, 1, 4)
                 } else {
-                    let base = mix(t.accent, t.accent2, (clamp01(v * 0.5 + 0.5) * 100.0).to_u64(), 100)
-                    let far = u * u + v * v
-                    // A printed band, so that the turning shows.
-                    if (far > 0.40 && far < 0.50) || (std.f64.abs(v + 0.42) < 0.07 && std.f64.abs(u) < 0.42) {
-                        mix(base, 0x000000, 1, 4)
-                    } else {
-                        base
-                    }
+                    base
                 }
-                if u * u + v * v > 0.945 { color = mix(color, 0x000000, 2, 5) }
-                // A highlight that stays put while the picture turns.
-                let near = std.f64.cos(std.f64.atan2(dy, dx) + 2.3)
-                if near > 0.0 { color = mix(color, 0xffffff, (near * near * near * near * (d / g.label) * 34.0).to_u64(), 255) }
-                out.over((top + y) * out.w + left + x, color, inside)
             }
+            if u * u + v * v > 0.945 { color = mix(color, 0x000000, 2, 5) }
+            // A highlight that stays put while the picture turns: the cosine of (the angle + 2.3).
+            let near: f64 = if d > 0.0 { (dx * -0.6662760 - dy * 0.7457052) / d } else { 0.0 }
+            if near > 0.0 { color = mix(color, 0xffffff, (near * near * near * near * (d / g.label) * 34.0).to_u64(), 255) }
+            out.over(y * cell + x, color, inside)
         }
-        let cx = left.to_f64() + half
-        let cy = top.to_f64() + half
-        out.circle(cx, cy, g.r * 0.055, 0x000000, 90)
-        out.circle(cx, cy, g.r * 0.040, 0x9a9aa6, 255)
-        out.circle(cx - g.r * 0.008, cy - g.r * 0.008, g.r * 0.026, 0xe8e8f0, 255)
-        out.circle(cx, cy, g.r * 0.009, 0x2a2a32, 255)
     }
+    out.circle(half, half, g.r * 0.055, 0x000000, 90)
+    out.circle(half, half, g.r * 0.040, 0x9a9aa6, 255)
+    out.circle(half - g.r * 0.008, half - g.r * 0.008, g.r * 0.026, 0xe8e8f0, 255)
+    out.circle(half, half, g.r * 0.009, 0x2a2a32, 255)
     out
 }
 

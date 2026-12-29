@@ -72,15 +72,30 @@ pub fn Canvas.capsule(mut c: Canvas, ax: f64, ay: f64, bx: f64, by: f64, radius:
     let vx = bx - ax
     let vy = by - ay
     let len = vx * vx + vy * vy
+    // Squared distances outside of which a pixel is wholly covered or not at all.
+    let near = std.f64.maximum(radius - 0.5, 0.0)
+    let far = radius + 0.5
+    // Half the width, along a row, of the strip round a sloping line.
+    let slope = std.f64.abs(vy)
+    let strip = if slope > 0.001 { far * std.f64.sqrt(len) / slope + 1.0 } else { 0.0 }
     for y in at.1..at.3 {
         let py = y.to_f64() + 0.5 - ay
-        for x in at.0..at.2 {
+        let from = at.0
+        let to = at.2
+        if slope > 0.001 {
+            let middle = ax + py * vx / vy
+            from = std.num.max(from, std.num.min(std.f64.maximum(middle - strip, 0.0).to_u64(), to))
+            to = std.num.min(to, std.f64.maximum(middle + strip + 1.0, 0.0).to_u64())
+        }
+        for x in from..to {
             let px = x.to_f64() + 0.5 - ax
             let t = if len > 0.0 { (px * vx + py * vy) / len } else { 0.0 }
             let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
             let dx = px - vx * k
             let dy = py - vy * k
-            let a = coverage(std.f64.sqrt(dx * dx + dy * dy) - radius, alpha)
+            let apart = dx * dx + dy * dy
+            if apart >= far * far { continue }
+            let a = if radius >= 0.5 && apart <= near * near { alpha } else { coverage(std.f64.sqrt(apart) - radius, alpha) }
             c.over(y * c.w + x, color, a)
         }
     }
@@ -120,11 +135,32 @@ pub fn Canvas.panel(
     let hh = (y1 - y0) / 2.0
     let r = std.f64.minimum(radius, std.f64.minimum(hw, hh))
     let at = c.span(x0, y0, x1, y1)
+    let red = ((fill >> 16u32) & 255).to_u8()
+    let green = ((fill >> 8u32) & 255).to_u8()
+    let blue = (fill & 255).to_u8()
+    let solid = std.num.min(fill_alpha, 255).to_u8()
     for y in at.1..at.3 {
         let ay = std.f64.abs(y.to_f64() + 0.5 - cy) - hh + r
+        // The pixels of this row that are well inside, away from the edge and the corners: these
+        // are nearly all of a card, and need no distance worked out.
+        let reach = if ay > r - 1.5 { -1.0 } else if ay <= 0.0 { hw - 1.5 } else { hw - r }
+        let from = if reach > 0.0 { std.num.min(std.f64.floor(std.f64.maximum(cx - reach, 0.0) + 0.5).to_u64(), at.2) } else { at.2 }
+        let to = if reach > 0.0 { std.num.min(std.f64.floor(std.f64.maximum(cx + reach - 0.5, 0.0)).to_u64(), at.2) } else { at.2 }
+        for x in from..to {
+            let i = y * c.w + x
+            let j = i * 4
+            if solid > 0 && c.px[j + 3] == 0 {
+                c.px[j] = red
+                c.px[j + 1] = green
+                c.px[j + 2] = blue
+                c.px[j + 3] = solid
+            } else {
+                c.over(i, fill, fill_alpha)
+            }
+        }
         for x in at.0..at.2 {
+            if x >= from && x < to { continue }
             let ax = std.f64.abs(x.to_f64() + 0.5 - cx) - hw + r
-            // Most of a card is well inside it, where no root is needed.
             let d = if ax > 0.0 && ay > 0.0 { std.f64.sqrt(ax * ax + ay * ay) - r } else { std.f64.maximum(ax, ay) - r }
             let inside = coverage(d, 255)
             if inside == 0 { continue }

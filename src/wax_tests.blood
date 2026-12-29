@@ -429,10 +429,13 @@ test "the pieces of the record draw at any size" {
         assert alpha_at(disc, side / 2, side / 2) == 255
         assert alpha_at(disc, 0, 0) == 0
         for printed in [0u64, FULL] {
-            let atlas = label_layout(g)
-            let label = label_picture(g, t, art, printed)
-            assert label.w >= atlas.cell * atlas.cols
-            assert alpha_at(label, atlas.cell / 2, atlas.cell / 2) == 255
+            let cell = label_size(g)
+            for turn in [0u64, 7, TURNS - 1] {
+                let label = label_picture(g, t, art, printed, turn)
+                assert label.w == cell && label.h == cell
+                assert alpha_at(label, cell / 2, cell / 2) == 255
+                assert alpha_at(label, 0, 0) == 0
+            }
         }
         // Every bar at every height, each inside both the sheet and the record.
         let made = ring_sheet(g, t)

@@ -153,7 +153,8 @@ fn pasted(u: terminal.Screen, span: std.bytes.Span) -> str {
     try { std.text.from_utf8_slice(all[from..to])? } catch { std.Malformed { .. } => "" }
 }
 
-priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Command needs {
+/// `starting`: the queue on screen still has no player behind it.
+priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen, starting: bool) -> Command needs {
     std.sys.Env,
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, terminal.HostSys, std.os.Libc, PipeSys, std.os.ExitCleanup,
 } {
@@ -173,6 +174,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
     let ground = ground_code(CLEAR)
     let grid_seen = (0u64, 0u64)
     let ending: Command = .None
+    let waiting = starting
     // Ask to be told when the window loses and regains the keyboard.
     send(mut h, "\x1b[?1004h")
     // Keep the window's title, to give it back.
@@ -269,8 +271,11 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
         // hold inside ours would release the words before the pictures had moved.
         u.enc.sync = false
         let bytes = u.present(0)
+        let wrote = bytes > 0
         if !h.show(mut u, bytes) { break }
-        if replace {
+        // A redraw of the words wipes any large text in its way, so it is written again after every
+        // one, changed or not. The terminal's late answers to what it was asked can redraw them all.
+        if replace || (wrote && large.0.len() > 0) {
             send(mut h, large.0)
             big_shown = large.0.clone()
             big_wipe = large.1.clone()
@@ -281,6 +286,14 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen) -> Co
             send(mut h, gfx.take())
         }
         send(mut h, "\x1b[?2026l")
+
+        if waiting {
+            waiting = false
+            // Without a player there is no queue: what was shown was only the saved one.
+            if !a.ensure_player() { a.player = Player {} }
+            a.stale = true
+            changed = true
+        }
 
         let playing_text = a.now_text()
         let wanted: str = if a.player.has_current { "${playing_text.0} - wax" } else { "wax" }
@@ -453,9 +466,16 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("wax: needs a terminal")
             return 2
         }
-        // Carry on with a running player, or bring back the last queue.
-        if !a.player.connect(socket_path(a.dirs)) && read_or_empty("${a.dirs.data}/queue.m3u").trim().len() > 0 {
-            let _ = a.ensure_player()
+        // Carry on with a running player, or show the last queue. A player for it is started after
+        // the first picture, which should not have to wait for mpv.
+        let starting = false
+        if !a.player.connect(socket_path(a.dirs)) && preview_queue(a.dirs, mut a.player) {
+            starting = true
+            a.player.volume = a.cfg.volume
+            if a.player.index < a.player.queue.len() {
+                let song = a.player.queue[a.player.index].path.clone()
+                if a.lib.index_of(song) is .Some(i) { a.player.duration = a.lib.tracks[i].secs.to_f64() }
+            }
         }
         // The queue is what you were listening to; an empty one sends you to the library.
         a.view = o.view
@@ -469,7 +489,7 @@ pub fn main() -> u8 {
         // Key presses only. Told about releases too, the one for the key that quits arrives
         // after we have gone and is typed into the shell.
         if u.modes.kitty != 0 { u.modes.kitty = 5u8 }
-        let ending = run_loop(mut a, mut h, mut u)
+        let ending = run_loop(mut a, mut h, mut u, starting)
         let status = terminal.Host.close(move h).to_u8()
 
         if a.player.connected() {

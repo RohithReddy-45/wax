@@ -103,16 +103,14 @@ pub fn theme_at(i: u64) -> Theme {
 /// `a` blended toward `b` by `num / den`.
 pub fn mix(a: u32, b: u32, num: u64, den: u64) -> u32 {
     if den == 0 || a == CLEAR { return a }
-    if b == CLEAR { return mix(a, 0x101014, num, den) }
+    // Written without a loop or a call to itself, so that it is built into the pixel loops that use it.
+    let over = if b == CLEAR { 0x101014 } else { b }
     let n = if num > den { den } else { num }
-    let out: u32 = 0
-    for shift in [16u32, 8, 0] {
-        let from = ((a >> shift) & 255).to_u64()
-        let to = ((b >> shift) & 255).to_u64()
-        let c = (from * (den - n) + to * n) / den
-        out = out | (c.to_u32() << shift)
-    }
-    out
+    let keep = den - n
+    let red = (((a >> 16u32) & 255).to_u64() * keep + ((over >> 16u32) & 255).to_u64() * n) / den
+    let green = (((a >> 8u32) & 255).to_u64() * keep + ((over >> 8u32) & 255).to_u64() * n) / den
+    let blue = ((a & 255).to_u64() * keep + (over & 255).to_u64() * n) / den
+    (red.to_u32() << 16u32) | (green.to_u32() << 8u32) | blue.to_u32()
 }
 
 pub fn rgb(r: u64, g: u64, b: u64) -> u32 {

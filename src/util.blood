@@ -1,7 +1,7 @@
 /// Paths, background jobs and small text helpers.
 namespace wax
 
-pub const VERSION: str = "0.1.2"
+pub const VERSION: str = "0.1.3"
 
 pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     let v = std.sys.Env.var(name) ?? ""

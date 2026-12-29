@@ -50,6 +50,9 @@ pub struct Gfx {
     arm_y: u64 = 0
     /// Where each bar of the spectrum ring is, on its sheet and on the record.
     bars: Vec<Sprite> = []
+    /// The cover shrunk for the label, and what it was shrunk for.
+    print: Vec<u8> = []
+    print_of: str = ""
 }
 
 pub fn base64(s: str) -> str {
