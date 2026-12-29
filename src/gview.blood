@@ -930,16 +930,23 @@ pub fn scene_now(mut a: App, mut gfx: Gfx) -> Vec<Put> needs { std.sys.Fs } {
         out.push(whole(gfx.id("disc"), 1, side, side, rx, ry, Z_DISC))
 
         let ready = a.cover.ready()
-        let printed = "${version}.${a.now_key}.${ready}"
-        if !gfx.has("label", printed) {
-            let _ = gfx.upload("label", printed, label_picture(g, t, a.cover.full, if ready { FULL } else { 0 }))
-        }
-        let atlas = label_layout(g)
+        // Each angle of the label is drawn when it first comes round: a resize or a new cover then
+        // costs one picture at once, not all of them.
         let turn = (a.spin / 6.283185307179586 * TURNS.to_f64()).to_u64() % TURNS
-        let corner = side / 2 - atlas.cell / 2
+        let slot = "label.${turn}"
+        let printed = "${version}.${a.now_key}.${ready}"
+        let cell = label_size(g)
+        if !gfx.has(slot, printed) {
+            let across = std.num.min(cell, FULL)
+            if gfx.print_of != printed {
+                gfx.print = scaled(a.cover.full, FULL, across)
+                gfx.print_of = printed.clone()
+            }
+            let _ = gfx.upload(slot, printed, label_picture(g, t, gfx.print, across, turn))
+        }
+        let corner = side / 2 - cell / 2
         out.push(Put {
-            image: gfx.id("label"), pid: 1, sx: (turn % atlas.cols) * atlas.cell, sy: (turn / atlas.cols) * atlas.cell,
-            sw: atlas.cell, sh: atlas.cell, x: rx + corner, y: ry + corner, z: Z_LABEL,
+            image: gfx.id(slot), pid: 1, sx: 0, sy: 0, sw: cell, sh: cell, x: rx + corner, y: ry + corner, z: Z_LABEL,
         })
 
         // The ring: every bar at every height is already in the terminal, and only the choice of

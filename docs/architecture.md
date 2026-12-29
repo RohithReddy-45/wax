@@ -38,9 +38,10 @@ a key or the next frame.
 ## The picture screen
 
 Text is drawn in cells as usual. Pictures are uploaded to the terminal once and sit under the text;
-after that a frame only says where each goes or which part of it shows. A turning record label is one
-tall picture of the label at 48 angles, cropped to a different one each frame. The ring of bars is the
-same idea: every bar at every height is on one sheet, and a frame only picks which to show.
+after that a frame only says where each goes or which part of it shows. The turning record label is a
+picture for each of 48 angles, each drawn the first time it comes round and then only swapped in, so a
+resize does not wait for all of them. Every bar of the ring at every height is on one sheet, and a
+frame only picks which to show.
 
 Anything that moves must not be uploaded again: the terminal pays for every byte of it.
 

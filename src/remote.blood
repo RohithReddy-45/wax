@@ -19,17 +19,39 @@ pub fn save_position(d: Dirs, p: Player) needs { std.sys.Fs } {
     }
 }
 
-/// Puts the last queue back into a new player, paused where it was. Returns the position in the
-/// song to jump to once it has loaded.
-pub fn restore_queue(d: Dirs, mut p: Player) -> f64 needs { std.sys.Fs, std.os.Libc, PipeSys } {
+/// The queue as it was saved: its songs, which one was on, and how far in.
+priv fn saved_queue(d: Dirs) -> (Vec<str>, u64, u64) needs { std.sys.Fs } {
     let songs: Vec<str> = []
     for line in read_or_empty(queue_file(d)).split("\n") {
         if line.len() > 0 { songs.push(line.clone()) }
     }
-    if songs.len() == 0 { return 0.0 }
     let state = read_or_empty(state_file(d)).trim().split("\t")
-    let at = if state.len() == 2 { std.num.min(num(state[0]), songs.len() - 1) } else { 0 }
+    let at = if state.len() == 2 && songs.len() > 0 { std.num.min(num(state[0]), songs.len() - 1) } else { 0 }
     let pos = if state.len() == 2 { num(state[1]) } else { 0 }
+    (songs, at, pos)
+}
+
+/// Fills a player that is not started yet with the saved queue, so that the first picture can show
+/// it without waiting for mpv. False when nothing was saved.
+pub fn preview_queue(d: Dirs, mut p: Player) -> bool needs { std.sys.Fs } {
+    let (songs, at, pos) = saved_queue(d)
+    if songs.len() == 0 { return false }
+    let queue: Vec<Song> = []
+    for path in songs { queue.push(Song { path: path.clone(), title: "" }) }
+    p.queue = queue
+    p.index = at
+    p.has_current = true
+    p.paused = true
+    p.idle = false
+    p.pos = pos.to_f64()
+    true
+}
+
+/// Puts the last queue back into a new player, paused where it was. Returns the position in the
+/// song to jump to once it has loaded.
+pub fn restore_queue(d: Dirs, mut p: Player) -> f64 needs { std.sys.Fs, std.os.Libc, PipeSys } {
+    let (songs, at, pos) = saved_queue(d)
+    if songs.len() == 0 { return 0.0 }
     p.set("pause", "true")
     p.command([quoted("loadlist"), quoted(queue_file(d)), quoted("append")])
     p.command([quoted("playlist-play-index"), "${at}"])
