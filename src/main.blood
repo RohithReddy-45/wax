@@ -256,7 +256,7 @@ priv fn run_loop(mut a: App, mut h: terminal.Host, mut u: terminal.Screen, start
 
         send(mut h, "\x1b[?2026h")
         // The terminal fills the margin round the cells, and anything see-through, with this.
-        let wanted_ground = ground_code(a.theme.bg)
+        let wanted_ground = ground_code(if pictures { picture_ground(a, u.cols.to_u64(), u.rows.to_u64()) } else { a.theme.bg })
         if wanted_ground != ground {
             ground = wanted_ground
             send(mut h, ground)

@@ -475,10 +475,18 @@ test "covers, waveform, buttons and backdrop draw at any size" {
         assert wave_picture(w, 1, none, t, false).px.len() == w * 4
     }
     let small: Vec<u8> = Vec.filled(ART * ART * 3, 40u8)
-    assert alpha_at(backdrop(t, small, 255), BACK_W / 2, BACK_H / 2) == 255
+    let back = backdrop(t, small, 255)
+    assert alpha_at(back, BACK_W / 2, BACK_H / 2) == 255
     // The very edge shows the terminal's own background.
-    assert alpha_at(backdrop(t, small, 255), 0, BACK_H / 2) == 0
-    assert alpha_at(backdrop(t, small, 255), BACK_W / 2, BACK_H - 1) == 0
+    assert alpha_at(back, 0, BACK_H / 2) == 0
+    assert alpha_at(back, BACK_W / 2, BACK_H - 1) == 0
+    // The backdrop should barely tint pixels just inside each margin.
+    let top = alpha_at(back, BACK_W / 2, 2)
+    let left = alpha_at(back, 2, BACK_H / 2)
+    assert top > 0 && top < 16
+    assert left > 0 && left < 16
+    assert top == alpha_at(back, BACK_W / 2, BACK_H - 3)
+    assert left == alpha_at(back, BACK_W - 3, BACK_H / 2)
     let empty: Vec<u8> = []
     assert alpha_at(backdrop(t, empty, 128), BACK_W / 2, BACK_H / 2) == 128
 }
@@ -490,6 +498,19 @@ priv fn picture_app() -> App {
     a.cell_w = 9
     a.cell_h = 19
     a
+}
+
+test "the terminal margin follows the backdrop only when visible" {
+    let a = picture_app()
+    a.theme = theme_at(1)
+    a.cfg.opacity = 100
+    assert picture_ground(a, 120, 32) != a.theme.bg
+    assert picture_ground(a, 40, 12) == a.theme.bg
+    a.cfg.opacity = 0
+    assert picture_ground(a, 120, 32) == a.theme.bg
+    a.cfg.opacity = 100
+    a.theme.bg = CLEAR
+    assert picture_ground(a, 120, 32) == CLEAR
 }
 
 /// A place for a test's own files, wherever the tests run.

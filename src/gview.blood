@@ -123,6 +123,15 @@ priv fn card_put(mut gfx: Gfx, name: str, r: Rect, t: Theme) -> Put needs { std.
     whole(if w > 0 && h > 0 { gfx.id(slot) } else { 0 }, 1, w, h, r.x * gfx.cell_w, r.y * gfx.cell_h + 3, Z_CARD)
 }
 
+// Kitty fills the padding outside the cell grid with one colour. Carry a
+// little of both glows into that colour so the fade ends on the same tint.
+pub fn picture_ground(a: App, cols: u64, rows: u64) -> u32 {
+    let t = a.theme
+    if panels(cols, rows, false).mini { return t.bg }
+    let tint = mix(t.accent, t.accent2, 1, 2)
+    mix(t.bg, tint, a.cfg.opacity, if t.light { 3000 } else { 1800 })
+}
+
 priv fn back_put(a: App, mut gfx: Gfx, cols: u64, rows: u64) -> Put needs { std.sys.Fs } {
     // None in a compact window. A picture cannot reach into the terminal's padding, or the pixels
     // that do not make a whole cell, so there it would sit in a frame. The plain ground fills both.
@@ -857,10 +866,12 @@ pub fn paint_pictures(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, cols: u64,
     a.anchors = Anchors {}
     a.refresh()
     let t = a.theme
+    a.anchors.still.push(back_put(a, mut gfx, cols, rows))
+    let original = t.bg
+    t.bg = picture_ground(a, cols, rows)
     t.flat = true
     a.theme = t
     fill(mut g, box_at(0, 0, cols, rows), t.bg)
-    a.anchors.still.push(back_put(a, mut gfx, cols, rows))
     let p = panels(cols, rows, a.zen)
     if p.mini {
         paint_small(mut g, mut a, mut gfx, p.deck)
@@ -907,6 +918,7 @@ pub fn paint_pictures(mut g: terminal.Grid, mut a: App, mut gfx: Gfx, cols: u64,
         }
         a.big = keep
     }
+    t.bg = original
     t.flat = false
     a.theme = t
 }

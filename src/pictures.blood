@@ -12,8 +12,8 @@ pub fn veil(t: Theme, dark: u64, light: u64) -> (u32, u64) {
 
 // ---------------------------------------------------------------- backdrop and cards
 
-pub const BACK_W: u64 = 96
-pub const BACK_H: u64 = 54
+pub const BACK_W: u64 = 192
+pub const BACK_H: u64 = 108
 
 priv fn clamp01(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
 
@@ -41,6 +41,13 @@ priv fn glow_spot(x: f64, y: f64, cx: f64, cy: f64, radius: f64) -> f64 {
     let d = std.f64.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) / radius
     let k = clamp01(1.0 - d)
     k * k
+}
+
+// Ease into the terminal margin and the fully coloured interior without
+// a sudden change in slope at either end of the fade.
+priv fn edge_fade(position: f64, width: f64) -> f64 {
+    let d = clamp01(std.f64.minimum(position, 1.0 - position) / width)
+    d * d * (3.0 - 2.0 * d)
 }
 
 /// The whole window's backdrop, tiny: the terminal stretches it, which blurs it for free. With a
@@ -79,8 +86,8 @@ pub fn backdrop(t: Theme, art: Vec<u8>, alpha: u64) -> Canvas {
             if !t.light { color = mix(color, 0x000000, (v * v * 28.0).to_u64(), 100) }
             // Fading out at the edges leaves the terminal's own background there, the same as in
             // the margin round the grid.
-            let across = clamp01(std.f64.minimum(u, 1.0 - u) / 0.05)
-            let down = clamp01(std.f64.minimum(v, 1.0 - v) / 0.08)
+            let across = edge_fade(u, 0.15)
+            let down = edge_fade(v, 0.24)
             out.over(y * BACK_W + x, color, (alpha.to_f64() * across * down).to_u64())
         }
     }
